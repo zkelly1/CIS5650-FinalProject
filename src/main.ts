@@ -1,11 +1,18 @@
+import { shaderSource, GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES } from './gpu-grid';
+import { initColorPicker } from './color-picker';
+import { initBrushPresets } from './brush-presets';
 import './style.css';
-import { InkSimulation, DEFAULT_PARAMS, type InkParams } from './ink-simulation';
+import { InkSimulation, type InkParams } from './ink-simulation';
 import { paperPoint, type Point } from './paper-view';
 import shaderCode from './paper.wgsl?raw';
+import { DEFAULT_PAPER, PAPER_NAMES, loadPaper, type Paper } from './papers';
+import { BristleBrush } from './bristle-brush'; // BRISTLE:
+import { installBristleUI } from './bristle-ui'; // BRISTLE:
 
 const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const resetButton = document.querySelector<HTMLButtonElement>('#reset')!;
+const paperSelect = document.querySelector<HTMLSelectElement>('#paper')!;
 
 // Tracks whether rendering has been stopped because of a GPU error.
 // The device-lost and uncaptured-error handlers in getGPU() set this to true.
@@ -33,7 +40,12 @@ async function getGPU(): Promise<{ adapter: GPUAdapter; device: GPUDevice }> {
   }
   
   // Finally, get the device from the adapter 
-  const device = await adapter.requestDevice({ requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [] });
+  if (STATE_BUFFER_BYTES > adapter.limits.maxStorageBufferBindingSize || STATE_BUFFER_BYTES > adapter.limits.maxBufferSize) {
+    throw new Error(`This GPU cannot allocate the ${GRID_SIZE} × ${GRID_SIZE} × ${DEPTH_LAYERS} simulation buffers.`);
+  }
+  const requiredLimits: Record<string, number> = STATE_BUFFER_BYTES > 128 * 1024 * 1024
+    ? { maxStorageBufferBindingSize: STATE_BUFFER_BYTES, maxBufferSize: Math.max(256 * 1024 * 1024, STATE_BUFFER_BYTES) } : {};
+  const device = await adapter.requestDevice({ requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [], requiredLimits });
 
   // Register a callback for when this device is lost and can no longer be used.
   // Using .then registers the callback without waiting for device loss here.
@@ -63,8 +75,8 @@ async function main(): Promise<void> {
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: 'opaque' });
 
-  // 3. Compile the shader and define how the GPU draws our two triangles.
-  const shader = device.createShaderModule({ label: 'Paper shaders', code: shaderCode });
+  // 3. Compile the shader for the six faces of the paper slab.
+  const shader = device.createShaderModule({ label: 'Paper shaders', code: shaderSource(shaderCode) });
   const compilation = await shader.getCompilationInfo();
   const errors = compilation.messages.filter((message) => message.type === 'error');
   if (errors.length) throw new Error(errors.map((error) => `WGSL line ${error.lineNum}: ${error.message}`).join('\n'));
@@ -73,25 +85,39 @@ async function main(): Promise<void> {
     layout: 'auto',
     vertex: { module: shader, entryPoint: 'vertexMain' },
     fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format }] },
-    // Both sides stay visible when the paper rotates away from the camera.
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    // Closed cuboid: cull inward faces and resolve visibility with depth.
+    primitive: { topology: 'triangle-list', cullMode: 'back' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
   });
 
   // 4. A uniform buffer carries the aspect ratio and angles into the shader.
   const viewBuffer = device.createBuffer({
     label: 'View parameters',
-    size: 16, // Four float32 values; matches the WGSL View struct exactly.
+    size: 32, // Camera and physical-sheet display dimensions.
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   const simulation = new InkSimulation(device);
   await simulation.init();
-  const bindGroups = simulation.buffers.map(buffer => device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: viewBuffer } },
-      { binding: 1, resource: { buffer } },
-    ],
-  }));
-  function clearPaper() { simulation.clear(); }
+  // Bristle brush: an alternative brush tip made of individual hairs.
+  const bristles = new BristleBrush(device, simulation); await bristles.init();
+  let useBristles = false;
+  const picker = initColorPicker(hex => simulation.setColor(hex));
+  // The whole sheet maps onto the paper texture once, with linear filtering.
+  const paperSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  let paper: Paper = await loadPaper(device, DEFAULT_PAPER);
+  function makeBindGroups(): GPUBindGroup[] {
+    return simulation.buffers.map(buffer => device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: viewBuffer } },
+        { binding: 1, resource: { buffer } },
+        { binding: 2, resource: paperSampler },
+        { binding: 3, resource: paper.albedo.createView() },
+        { binding: 4, resource: paper.normal.createView() },
+      ],
+    }));
+  }
+  let bindGroups = makeBindGroups();
+  function clearPaper() { simulation.clear(); bristles.clear(); }
   let paused = false;
   let accumulator = 0;
   let lastTime = performance.now();
@@ -99,21 +125,24 @@ async function main(): Promise<void> {
   let yaw = 0;
   let pitch = 0;
   let distance = 4;
+  let depthTexture: GPUTexture;
 
   // 5. Input renders immediately; animation advances a fixed 60 Hz simulation.
   // Pipelines and buffers persist; the canvas texture is acquired each draw.
   function render(steps = 0, frameQuery?: GPUQuerySet, resolveBuffer?: GPUBuffer, readBuffer?: GPUBuffer): void {
-    if (stoppedRendering || !context) return;
+    if (stoppedRendering || !context || !depthTexture) return;
     device.queue.writeBuffer(viewBuffer, 0, new Float32Array([
-      canvas.width / canvas.height, yaw, pitch, distance,
+      canvas.width / canvas.height, yaw, pitch, distance, simulation.params.thickness * 0.1, paper.relief, 0, 0,
     ]));
     const encoder = device.createCommandEncoder({ label: 'Paper frame' });
     if (frameQuery) {
       encoder.beginComputePass({ timestampWrites: { querySet: frameQuery, beginningOfPassWriteIndex: 0 } }).end();
     }
+    bristles.encode(encoder, simulation.buffers[simulation.current]);
     simulation.encode(encoder, steps);
     const pass = encoder.beginRenderPass({
       ...(frameQuery ? { timestampWrites: { querySet: frameQuery, endOfPassWriteIndex: 1 } } : {}),
+      depthStencilAttachment: { view: depthTexture.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
       colorAttachments: [{
         view: context.getCurrentTexture().createView(),
         clearValue: { r: 0.035, g: 0.045, b: 0.065, a: 1 },
@@ -123,7 +152,7 @@ async function main(): Promise<void> {
     });
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bindGroups[simulation.current]);
-    pass.draw(6); // Six vertex shader invocations produce two triangles.
+    pass.draw(36); // Six closed faces, two triangles per face.
     pass.end();
     if (frameQuery && resolveBuffer && readBuffer) {
       encoder.resolveQuerySet(frameQuery, 0, 2, resolveBuffer, 0);
@@ -132,12 +161,14 @@ async function main(): Promise<void> {
     device.queue.submit([encoder.finish()]);
   }
 
-  // Display resolution is independent of the 1024-square simulation grid.
+  // Display resolution is independent of the layered simulation grid.
   const resizeObserver = new ResizeObserver(() => {
     const ratio = window.devicePixelRatio || 1;
     const limit = device.limits.maxTextureDimension2D;
     canvas.width = Math.max(1, Math.min(limit, Math.round(canvas.clientWidth * ratio)));
     canvas.height = Math.max(1, Math.min(limit, Math.round(canvas.clientHeight * ratio)));
+    depthTexture?.destroy();
+    depthTexture = device.createTexture({size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT});
     render();
   });
   resizeObserver.observe(canvas);
@@ -150,19 +181,21 @@ async function main(): Promise<void> {
     return paperPoint(
       2 * (event.clientX - rect.left - canvas.clientLeft) / canvas.clientWidth - 1,
       1 - 2 * (event.clientY - rect.top - canvas.clientTop) / canvas.clientHeight,
-      canvas.width / canvas.height, yaw, pitch, distance,
+      canvas.width / canvas.height, yaw, pitch, distance, simulation.params.thickness * 0.1,
     );
   }
   let sampleTime = 0;
   function drawPoint(point: Point, previous?: Point, time = performance.now()): void {
-    simulation.stroke(point.x, point.y, previous?.x, previous?.y, previous ? (time-sampleTime)/1000 : 1/60);
+    if (previous?.layer !== point.layer) previous = undefined;
+    // BRISTLE: stylus hook, later: bristles.setPressure(event.pressure) (same [0,1] scale as the slider).
+    (useBristles ? bristles : simulation).stroke(point.x, point.y, previous?.x, previous?.y, previous ? (time-sampleTime)/1000 : 1/60, point.layer);
     sampleTime = time;
   }
   canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas.addEventListener('pointerdown', (event) => {
     if ((event.button !== 0 && event.button !== 2) || drag) return;
     event.preventDefault();
-    canvas.focus();
+    canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     const rotate = event.button === 2 || event.shiftKey;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, rotate };
@@ -170,6 +203,7 @@ async function main(): Promise<void> {
     if (!rotate) {
       drag.previous = hit(event);
       if (drag.previous) {
+        bristles.beginStroke(drag.previous.x, drag.previous.y); // BRISTLE:
         drawPoint(drag.previous, undefined, event.timeStamp);
 
       }
@@ -258,20 +292,52 @@ async function main(): Promise<void> {
       input.nextElementSibling!.textContent = Number(input.value).toString();
     }
   }
+  const brushPresets = initBrushPresets(params => {
+    simulation.setParams(params);
+    syncSliders();
+    render();
+  });
   for (const input of sliderInputs) {
     input.addEventListener('input', () => {
       simulation.setParams({ [input.dataset.param as keyof InkParams]: Number(input.value) });
       input.nextElementSibling!.textContent = Number(input.value).toString();
+      brushPresets.sync();
     });
   }
-  document.querySelector('#reset-sliders')!.addEventListener('click', () => {
-    simulation.setParams(DEFAULT_PARAMS);
-    syncSliders();
-  });
   syncSliders();
   if (!stoppedRendering) {
-    status.textContent = 'Smooth paper | Round brush | Live ink · 1024 × 1024';
+    status.textContent = `3D paper | ${GRID_SIZE} x ${GRID_SIZE} x ${DEPTH_LAYERS} layers | Edges enlarged 10x for inspection`;
   }
+
+  // Paper presets
+  function showReady(): void {
+    if (stoppedRendering) return;
+    delete status.dataset.error;
+    status.textContent = `${paper.name} | ${useBristles ? 'Bristle' : 'Round'} brush | 512 x 512 x 8 layers | Edges enlarged 10x for inspection`;
+  }
+  paperSelect.replaceChildren(...PAPER_NAMES.map(name => new Option(name, name)));
+  paperSelect.value = paper.name;
+  paperSelect.addEventListener('change', async () => {
+    const name = paperSelect.value;
+    paperSelect.disabled = true;
+    status.textContent = `Loading ${name}…`;
+    try {
+      paper = await loadPaper(device, name);
+      simulation.setFiberMap(paper.fiber);
+      bindGroups = makeBindGroups();
+      render();
+      showReady();
+    } catch (error) {
+      paperSelect.value = paper.name;
+      showError(error);
+    } finally {
+      paperSelect.disabled = false;
+    }
+  });
+  showReady();
+  // BRISTLE: toggle wiring; the status line names the active brush.
+  const setBristles = (on: boolean) => { useBristles = on; showReady(); };
+  installBristleUI(bristles, setBristles);
   function animate(now: number) {
     const elapsed = now-lastTime; lastTime = now;
     if (!paused && !document.hidden) {
@@ -298,7 +364,7 @@ async function main(): Promise<void> {
           for (let i = 0; i < 150; i++) {
             const start = performance.now();
             const x = .2 + .6 * (i % 60) / 60;
-            simulation.stroke(x + .01, .5, x, .5, 1 / 60);
+            (useBristles ? bristles : simulation).stroke(x + .01, .5, x, .5, 1 / 60); // BRISTLE:
             render(1, query, resolve, read);
             await device.queue.onSubmittedWorkDone();
             const elapsed = performance.now() - start;
@@ -311,11 +377,18 @@ async function main(): Promise<void> {
         } finally { query.destroy(); resolve.destroy(); read.destroy(); }
       },
       benchmark: () => simulation.benchmark(),
+      configuration: { grid: [GRID_SIZE, GRID_SIZE, DEPTH_LAYERS], stateMiB: 2 * STATE_BUFFER_BYTES / 1024 ** 2 },
       hardware: adapter.info, pause: () => { paused = true; },
       clear: () => { clearPaper(); render(); },
       stroke: (...args: Parameters<InkSimulation['stroke']>) => simulation.stroke(...args),
+      bristles: { enable: setBristles, setParams: (p: Parameters<BristleBrush['setParams']>[0]) => bristles.setParams(p), // BRISTLE:
+        params: () => bristles.params, begin: () => bristles.beginStroke(), stroke: (...args: Parameters<BristleBrush['stroke']>) => bristles.stroke(...args) }, // BRISTLE:
       step: async (n: number) => { for(let i=0;i<n;i++) render(1); await device.queue.onSubmittedWorkDone(); },
       render: () => render(), read: () => simulation.read(),
+      sample: (x: number, y: number, layer = 0) => simulation.read({x,y,layer}),
+      view: (y: number, p = 0, d = 4) => { yaw=y; pitch=p; distance=d; render(); },
+      params: (p: Partial<InkParams>) => { simulation.setParams(p); syncSliders(); brushPresets.sync(); render(); },
+      color: (hex: string) => picker.setHex(hex),
       frames: () => frameTimes.slice(),
       resume: () => { paused = false; accumulator = 0; lastTime = performance.now(); },
     };
