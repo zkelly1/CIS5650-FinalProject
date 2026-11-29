@@ -17,13 +17,13 @@ Implemented on `experimental`; changes are intentionally uncommitted.
 
 `pnpm build` passes. `pnpm test:gpu` checks actual GPU state for pigment conservation, spreading, drying, nonnegative finite values, edge handling, event-sampling consistency, clear, and mouse/navigation behavior. Shader compilation and uncaptured GPU errors are checked. Browser screenshots were inspected for paper, strokes, and rotation. The prior projection/picking round-trip validation is recorded in the earlier revision of this note.
 
-See [performance report](../performance/Milestone1_Baseline.md) for measured results and headless-browser limitations. The 60 FPS target is supported by this baseline on the test GPU, but should also be confirmed in a normal visible browser during the milestone demo.
+See [performance report](../../performance/Milestone1_Baseline.md) for measured results and headless-browser limitations. The 60 FPS target is supported by this baseline on the test GPU, but should also be confirmed in a normal visible browser during the milestone demo.
 
 ## Examples
 
-- [Drawing and drying GIF](../media/ink-stroke.gif)
-- [Magnified spreading GIF](../media/ink-spread.gif)
-- [Wet ink screenshot](../media/ink-wet.png)
-- [Rotated paper screenshot](../media/rotated-ink.png)
+- [Drawing and drying GIF](../../media/ink-stroke.gif)
+- [Magnified spreading GIF](../../media/ink-spread.gif)
+- [Wet ink screenshot](../../media/ink-wet.png)
+- [Rotated paper screenshot](../../media/rotated-ink.png)
 
 The core implementation items from the pitch's first milestone are complete. Presentation/submission and a visible-browser demo remain user-facing course tasks. Material presets, pen variants, stroke replay, rewetting, wet-tile optimization, and PNG export remain later work.
