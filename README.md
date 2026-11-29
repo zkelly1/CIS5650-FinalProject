@@ -59,6 +59,26 @@ This is a simple local transport model with procedural paper fibers, not a full 
 
 ## Validation and examples
 
+### Paper texture mapping
+
+Textured presets use matching `DIFFUSE`, `NORM`, and `DISP` assets. Rough cardboard's color image is explicitly named `paper-2-DIFFUSE.png`. Origami's displacement map is reconstructed from the slopes encoded in its normal map, using least-squares gradient integration with free boundaries. It is an artistic contact-height approximation, not a measured physical fold depth. Rebuild it with `python tests/reconstruct-origami-height.py` (NumPy, SciPy, and Pillow).
+
+Color textures use sRGB GPU formats with linear-light filtering; normal maps remain linear data. Both have complete mip chains, with trilinear and anisotropic sampling. Normals rotate into scene space for lighting, and the reverse face uses the opposite outward normal, consistent with inverted dry-brush contact. Diffuse photographs can still contain baked-in shading; the normal-map lighting does not remove that shading.
+
+Run `node tests/validate-paper-textures.mjs` with Vite on port 5181. It checks preset assets, GPU mip filtering, front/back dry-brush contact, device-specific texture caching, and origami session replay. Newly recorded sessions identify the corrected paper model. Older session files retain procedural origami contact for reproducible simulation; changing the paper switches subsequent drawing to the corrected model.
+
+### Drawing history, session files, and playback
+
+The history toolbar records complete pointer strokes, material edits, clear-paper actions, and the simulation steps between them. **Undo** restores the state just before the previous action, including spreading and drying; **Redo** restores the next recorded state. Ctrl/Cmd+Z undoes, and Ctrl/Cmd+Shift+Z or Ctrl+Y redoes (text fields retain their normal editing shortcuts). A slider drag is one action. Changing thickness still clears the sheet, but that change can now be undone.
+
+Restored states stay paused. Drawing or editing a material resumes simulation from that position and discards the future history. Camera navigation does not create undo actions. **Play** replays the retained session, with pause, 0.25x–4x speed controls, and a timeline for seeking. Playback at the end restarts from the beginning; finishing playback leaves the final state paused. Times show recorded simulation time, excluding time spent with the tab hidden or inspecting history. Playback speed is limited by the GPU's ability to execute the recorded work.
+
+**Export session** downloads `calligraphy.ink.gz`. **Import session** replaces the current session and restores its saved position, ready to continue drawing. Export before importing if you want to keep the current session. Files include the redo tail when exported from an undone position. Import validates format, grid size, settings, and paper names before replacing the drawing, and rejects files larger than 64 MiB compressed or expanded. Paper textures are referenced by their bundled preset names, not embedded.
+
+Format v1 is gzip-compressed JSON containing the initial settings, ordered frame records (stroke samples, brush resets, clears, settings changes, and fixed simulation-step counts), action boundaries, and the current cursor. It preserves GPU submission boundaries for bristle deposition. Procedural paper uses a fixed seed. These records reconstruct states without storing a 96 MiB GPU buffer per frame; backward seeks currently replay from the beginning and can take time on long sessions. Reproduction assumes the same simulation version and grid; floating-point results can vary across GPU implementations.
+
+With Vite on port 5181, run `node tests/validate-history.mjs`. It compares full GPU-buffer hashes for undo/redo, seeking, fresh-page export/import, bristle drawing, and clear recovery, and checks branching, preserved redo history, invalid files, playback, and responsive controls.
+
 ```sh
 # Terminal 1
 pnpm dev --port 5174

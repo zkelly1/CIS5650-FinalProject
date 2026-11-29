@@ -20,7 +20,8 @@ export function initBrushPresets(apply: (params: BrushSettings) => void) {
   const description = document.querySelector<HTMLElement>('#brush-description')!;
   let selected = BRUSH_PRESETS[0];
   for (const preset of BRUSH_PRESETS) select.add(new Option(preset.name, preset.id));
-  function sync() {
+  function sync(id?: string) {
+    if (id) { selected = BRUSH_PRESETS.find(p => p.id === id) ?? selected; select.value = selected.id; }
     description.textContent = selected.description;
   }
   function restore() { apply({ ...selected.params }); sync(); }

@@ -26,9 +26,9 @@ const WEIGHT_STREAK = 0.35;
 const FIBER_CONTRAST = 2.2;
 
 //stretch noise across an axis to create fiber "streaks"
-function makeStreakLayer(n: number, sx: number, sy: number) {
+function makeStreakLayer(n: number, sx: number, sy: number, random: () => number) {
   const cols = Math.ceil(n / sx) + 2, rows = Math.ceil(n / sy) + 2;
-  const lattice = Float32Array.from({ length: cols * rows }, () => Math.random());
+  const lattice = Float32Array.from({ length: cols * rows }, () => random());
   return (px: number, py: number) => {
     const x = px / sx;
     const y = py / sy;
@@ -46,11 +46,14 @@ function makeStreakLayer(n: number, sx: number, sy: number) {
 
 // create streaks in 2 directions to create a crosshatched fiber pattern, similar to real paper
 function makeFiberMap(n: number): Float32Array<ArrayBuffer> {
-  const horizontal = makeStreakLayer(n, FIBER_LONG, FIBER_SHORT);
-  const vertical = makeStreakLayer(n, FIBER_SHORT, FIBER_LONG);
+  // Fixed algorithm/seed are part of session format v1.
+  let seed = 0x5650;
+  const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const horizontal = makeStreakLayer(n, FIBER_LONG, FIBER_SHORT, random);
+  const vertical = makeStreakLayer(n, FIBER_SHORT, FIBER_LONG, random);
   const map = new Float32Array(new ArrayBuffer(n * n * 4));
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    const f = WEIGHT_GRAIN * Math.random()
+    const f = WEIGHT_GRAIN * random()
       + WEIGHT_STREAK * horizontal(x, y)
       + WEIGHT_STREAK * vertical(x, y);
     map[y * n + x] = Math.min(1, Math.max(0, (f - 0.5) * FIBER_CONTRAST + 0.5));

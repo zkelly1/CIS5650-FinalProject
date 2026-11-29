@@ -13,7 +13,7 @@ struct View {
 @group(0) @binding(0) var<uniform> view: View;
 
 @group(0) @binding(1) var<storage, read> cells: array<Cell>;
-// Paper preset textures (1x1 for the default paper). Albedo holds sRGB values.
+// Albedo uses an sRGB texture format, so sampling/filtering returns linear light.
 @group(0) @binding(2) var paperSampler: sampler;
 @group(0) @binding(3) var paperAlbedo: texture_2d<f32>;
 @group(0) @binding(4) var paperNormal: texture_2d<f32>;
@@ -21,7 +21,12 @@ struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
   @location(1) depth: f32,
-  @location(2) shade: f32,
+  @location(2) @interpolate(flat) face: u32,
+}
+fn rotatePaper(p: vec3f) -> vec3f {
+  let tilted = vec3f(p.x, p.y * cos(view.pitch) - p.z * sin(view.pitch), p.y * sin(view.pitch) + p.z * cos(view.pitch));
+  return vec3f(tilted.x * cos(view.yaw) + tilted.z * sin(view.yaw), tilted.y,
+               -tilted.x * sin(view.yaw) + tilted.z * cos(view.yaw));
 }
 @vertex
 fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
@@ -44,12 +49,7 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
   }
 
   // Rotate around local X (pitch), then world Y (yaw).
-  let tilted = vec3f(p.x, p.y * cos(view.pitch) - p.z * sin(view.pitch), p.y * sin(view.pitch) + p.z * cos(view.pitch));
-  let rotated = vec3f(
-    tilted.x * cos(view.yaw) + tilted.z * sin(view.yaw),
-    tilted.y,
-    -tilted.x * sin(view.yaw) + tilted.z * cos(view.yaw)
-  );
+  let rotated = rotatePaper(p);
 
   // A camera at (0, 0, 4) looks toward the origin along negative Z.
   let cameraPosition = rotated - vec3f(0, 0, view.distance);
@@ -65,7 +65,7 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
   var output: VertexOutput;
   output.uv = vec2f((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
   output.depth = clamp((view.halfDepth-p.z)/(2.0*view.halfDepth), 0.0, 1.0);
-  output.shade = select(0.72, 1.0, face < 2u);
+  output.face = face;
   output.position = vec4f(
     cameraPosition.x * scale / view.aspect,
     cameraPosition.y * scale,
@@ -76,9 +76,6 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
 }
 
 // sRGB transfer functions: W3C CSS Color 4, color conversion sample code.
-fn toLinear(c: vec3f) -> vec3f {
-  return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
-}
 fn toSRGB(c: vec3f) -> vec3f {
   return select(1.055 * pow(c, vec3f(1.0/2.4)) - 0.055, 12.92*c, c <= vec3f(0.0031308));
 }
@@ -97,13 +94,25 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
   // Beer-Lambert: T = exp(-sum(m_i * k_i)). A 3-channel transparent-ink approximation.
   // k is calibrated so 0.5 units of pigment reproduce the selected color on white.
   // The ink filters the paper's own colour, so its texture shows through.
-  let paper = toLinear(textureSample(paperAlbedo, paperSampler, input.uv).rgb);
+  let paper = textureSample(paperAlbedo, paperSampler, input.uv).rgb;
   let color = paper * exp(-2.0 * max(optical.rgb, vec3f(0)));
-  // Light the broad faces with the paper's normal map (tangent space, +Y = up
-  // in the image), so ink lying in a crease is shaded with the paper around it.
-  let normal = normalize(textureSample(paperNormal, paperSampler, input.uv).xyz * 2.0 - 1.0);
+  // Tangent +X is paper right, +Y is paper up (image rows run down).
+  // The reverse side's outward normal is -n: its peaks are the front's valleys,
+  // matching the inverted contact height in both deposition shaders.
+  let sampled = textureSample(paperNormal, paperSampler, input.uv).xyz * 2.0 - 1.0;
+  var localNormal = normalize(mix(vec3f(0, 0, 1), sampled, view.relief));
+  switch input.face {
+    case 1u: { localNormal = -localNormal; }
+    case 2u: { localNormal = vec3f(1, 0, 0); }
+    case 3u: { localNormal = vec3f(-1, 0, 0); }
+    case 4u: { localNormal = vec3f(0, 1, 0); }
+    case 5u: { localNormal = vec3f(0, -1, 0); }
+    default: {}
+  }
+  let normal = rotatePaper(localNormal);
+  // A fixed scene light plus ambient fill keeps the reverse and grazing views
+  // readable. Normalize so a flat, front-facing sheet retains its base color.
   let light = normalize(vec3f(-0.45, 0.55, 0.7));
-  let relief = select(0.0, view.relief, input.shade > 0.9);
-  let bump = mix(1.0, max(dot(normal, light), 0.0) / light.z, relief);
-  return vec4f(toSRGB(input.shade * bump * color * (1.0 - 0.07 * clamp(optical.a, 0.0, 1.0))), 1);
+  let lighting = (0.38 + 0.62 * max(dot(normal, light), 0.0)) / (0.38 + 0.62 * light.z);
+  return vec4f(toSRGB(lighting * color * (1.0 - 0.07 * clamp(optical.a, 0.0, 1.0))), 1);
 }

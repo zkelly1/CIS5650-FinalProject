@@ -100,6 +100,26 @@
         </div>
       </section>
       </div>
+      <section class="session-controls" aria-label="Drawing history and playback">
+        <div class="session-actions">
+          <button id="undo" type="button" title="Undo (Ctrl/Cmd+Z)">Undo</button>
+          <button id="redo" type="button" title="Redo (Ctrl/Cmd+Shift+Z)">Redo</button>
+          <button id="export-session" type="button">Export session</button>
+          <button id="import-session" type="button">Import session</button>
+          <input id="session-file" type="file" accept=".gz,.ink.gz" hidden />
+          <button id="play-session" type="button">Play</button>
+          <label>Speed <select id="session-speed" aria-label="Playback speed">
+            <option value="0.25">0.25&times;</option><option value="0.5">0.5&times;</option>
+            <option value="1" selected>1&times;</option><option value="2">2&times;</option><option value="4">4&times;</option>
+          </select></label>
+        </div>
+        <div class="session-timeline"><label for="session-timeline">Timeline</label>
+          <input id="session-timeline" type="range" min="0" max="0" value="0" step="1" />
+          <output id="session-position" for="session-timeline">0.0 / 0.0 s</output>
+        </div>
+        <p id="session-mode">Recording</p>
+        <p id="session-message" role="status"></p>
+      </section>
       <canvas id="canvas" aria-label="Smooth paper. Drag to draw. Shift-drag or right-drag to rotate. Scroll to zoom. Arrow keys rotate; plus and minus zoom; R resets the view." tabindex="0"></canvas>
       <footer>
         <span id="status" role="status">Initializing WebGPU…</span>

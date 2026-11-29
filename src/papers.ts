@@ -3,6 +3,7 @@
 //   *DISP* height map, translated to paper fiber map
 //   *DIFF* paper color
 import { GRID_SIZE } from './gpu-grid';
+import { generateMips } from './texture-mips';
 
 const files = import.meta.glob<string>('../paper/*/*.{png,jpg,jpeg,webp}', {
   query: '?url', import: 'default', eager: true,
@@ -41,9 +42,9 @@ export interface Paper {
   relief: number;
 }
 
-function solidTexture(device: GPUDevice, rgba: number[], label: string): GPUTexture {
+function solidTexture(device: GPUDevice, rgba: number[], label: string, format: GPUTextureFormat = 'rgba8unorm'): GPUTexture {
   const texture = device.createTexture({
-    label, size: [1, 1], format: 'rgba8unorm',
+    label, size: [1, 1], format,
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
   device.queue.writeTexture({ texture }, new Uint8Array(rgba), {}, [1, 1]);
@@ -59,12 +60,14 @@ async function loadBitmap(url: string): Promise<ImageBitmap> {
   });
 }
 
-function bitmapTexture(device: GPUDevice, bitmap: ImageBitmap, label: string): GPUTexture {
+function bitmapTexture(device: GPUDevice, bitmap: ImageBitmap, label: string, format: GPUTextureFormat): GPUTexture {
   const texture = device.createTexture({
-    label, size: [bitmap.width, bitmap.height], format: 'rgba8unorm',
+    label, size: [bitmap.width, bitmap.height], format,
+    mipLevelCount: 1 + Math.floor(Math.log2(Math.max(bitmap.width, bitmap.height))),
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
   });
   device.queue.copyExternalImageToTexture({ source: bitmap }, { texture }, [bitmap.width, bitmap.height]);
+  generateMips(device, texture);
   return texture;
 }
 
@@ -90,13 +93,14 @@ function heightToFiber(bitmap: ImageBitmap): Float32Array<ArrayBuffer> {
   return map;
 }
 
-const cache = new Map<string, Promise<Paper>>();
+// GPU textures belong to their device (also relevant to device recovery/tests).
+const cache = new WeakMap<GPUDevice, Map<string, Promise<Paper>>>();
 
 async function build(device: GPUDevice, name: string): Promise<Paper> {
   if (name === DEFAULT_PAPER) {
     return {
       name, relief: 0,
-      albedo: solidTexture(device, DEFAULT_ALBEDO, 'default-paper albedo'),
+      albedo: solidTexture(device, DEFAULT_ALBEDO, 'default-paper albedo', 'rgba8unorm-srgb'),
       normal: solidTexture(device, FLAT_NORMAL, 'default-paper normal'),
     };
   }
@@ -106,8 +110,8 @@ async function build(device: GPUDevice, name: string): Promise<Paper> {
     (['albedo', 'height', 'normal'] as const).map(role => source[role] ? loadBitmap(source[role]) : undefined));
   const paper: Paper = {
     name,
-    albedo: albedo ? bitmapTexture(device, albedo, `${name} albedo`) : solidTexture(device, DEFAULT_ALBEDO, `${name} albedo`),
-    normal: normal ? bitmapTexture(device, normal, `${name} normal`) : solidTexture(device, FLAT_NORMAL, `${name} normal`),
+    albedo: albedo ? bitmapTexture(device, albedo, `${name} albedo`, 'rgba8unorm-srgb') : solidTexture(device, DEFAULT_ALBEDO, `${name} albedo`, 'rgba8unorm-srgb'),
+    normal: normal ? bitmapTexture(device, normal, `${name} normal`, 'rgba8unorm') : solidTexture(device, FLAT_NORMAL, `${name} normal`),
     fiber: height ? heightToFiber(height) : undefined,
     relief: normal ? TEXTURED_RELIEF : 0,
   };
@@ -116,11 +120,13 @@ async function build(device: GPUDevice, name: string): Promise<Paper> {
 }
 
 export function loadPaper(device: GPUDevice, name: string): Promise<Paper> {
-  let paper = cache.get(name);
+  let deviceCache = cache.get(device);
+  if (!deviceCache) { deviceCache = new Map(); cache.set(device, deviceCache); }
+  let paper = deviceCache.get(name);
   if (!paper) {
     paper = build(device, name);
-    cache.set(name, paper);
-    paper.catch(() => cache.delete(name));
+    deviceCache.set(name, paper);
+    paper.catch(() => deviceCache.delete(name));
   }
   return paper;
 }
