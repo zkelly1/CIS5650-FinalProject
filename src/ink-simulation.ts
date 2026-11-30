@@ -12,8 +12,12 @@ export interface InkParams {
   thickness: number; // physical sheet thickness in millimeters
   roughness: number;  // 0 = uniform paper, 1 = strongly fibrous
   dryness: number;    // 0 = wet brush, 1 = dry brush, drier brush results in less ink settling in valleys on paper
+  drip: number;       // vertical sheet: fraction of excess surface water that runs down per step (0 = no drips)
+  dripThreshold: number; // surface water the paper holds before it starts to run
 }
-export const DEFAULT_PARAMS: InkParams = { diffusion: 0.18, absorption: 0.65, settling: 1.1, waterLoad: 5, radius: 8, roughness: 0, thickness: 0.15, dryness: 0 };
+export const DEFAULT_PARAMS: InkParams = { diffusion: 0.18, absorption: 0.65, settling: 1.1, waterLoad: 5, radius: 8, roughness: 0, thickness: 0.15, dryness: 0, drip: 0, dripThreshold: 3.5 };
+// Largest total runoff weight a cell can send per step (down + left + right), see simulate.wgsl.
+const DRIP_OUTFLOW = 1.5 + 2 * 0.5;
 
 // define some fiber parameters
 //length of fiber strands in long direction (length)
@@ -61,6 +65,25 @@ function makeFiberMap(n: number): Float32Array<ArrayBuffer> {
   return map;
 }
 
+// Box-blur radius (cells) of the height map that steers drips.
+const RELIEF_RADIUS = 8;
+// Separable box blur with clamped edges.
+function smooth(map: Float32Array, n: number, radius: number): Float32Array<ArrayBuffer> {
+  const pass = (src: Float32Array, dx: number, dy: number) => {
+    const dst = new Float32Array(new ArrayBuffer(n * n * 4));
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      let sum = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const sx = Math.min(n - 1, Math.max(0, x + k * dx)), sy = Math.min(n - 1, Math.max(0, y + k * dy));
+        sum += src[sy * n + sx];
+      }
+      dst[y * n + x] = sum / (2 * radius + 1);
+    }
+    return dst;
+  };
+  return pass(pass(map, 1, 0), 0, 1);
+}
+
 export class InkSimulation {
   readonly size = GRID_SIZE;
   readonly buffers: GPUBuffer[];
@@ -77,12 +100,16 @@ export class InkSimulation {
   private paramBuffer: GPUBuffer;
   /** Paper fibre/height map, GRID_SIZE^2 floats (read by the bristle brush too). */
   readonly fiberBuffer: GPUBuffer;
+  /** Smoothed fibre/height map that steers drips; fine grain would scatter them. */
+  private reliefBuffer: GPUBuffer;
+  private reliefSource?: Float32Array; // map the relief buffer was last smoothed from
   private proceduralFiber = makeFiberMap(GRID_SIZE);
   constructor(readonly device: GPUDevice) {
     this.buffers = [0, 1].map(() => device.createBuffer({ size: STATE_BUFFER_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }));
     this.paramBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.fiberBuffer = device.createBuffer({ size: GRID_SIZE * GRID_SIZE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.reliefBuffer = device.createBuffer({ size: GRID_SIZE * GRID_SIZE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.setFiberMap();
     this.setParams({});
   }
@@ -91,18 +118,23 @@ export class InkSimulation {
     if (change.thickness !== undefined && change.thickness !== this.params.thickness) this.clear();
     this.params = { ...this.params, ...change };
     const p = this.params;
-    this.device.queue.writeBuffer(this.paramBuffer, 0, new Float32Array([p.diffusion, p.absorption, p.settling, p.roughness, this.verticalRate(), 1 / this.substeps(), 0, 0]));
+    this.device.queue.writeBuffer(this.paramBuffer, 0, new Float32Array([p.diffusion, p.absorption, p.settling, p.roughness, this.verticalRate(), 1 / this.substeps(), p.drip, p.dripThreshold]));
   }
   setFiberMap(map: Float32Array<ArrayBuffer> = this.proceduralFiber) {
     if (map.length !== GRID_SIZE * GRID_SIZE) throw new Error(`Fibre map must have ${GRID_SIZE * GRID_SIZE} values`);
     this.device.queue.writeBuffer(this.fiberBuffer, 0, map);
+    // Paper maps are reused objects; smooth each only when it changes (history replay sets it often).
+    if (map !== this.reliefSource) {
+      this.device.queue.writeBuffer(this.reliefBuffer, 0, smooth(map, GRID_SIZE, RELIEF_RADIUS));
+      this.reliefSource = map;
+    }
   }
   // Effective moisture diffusivity (mm^2/s), illustrative rather than calibrated.
   // The 1/dz^2 factor makes thicker paper take longer to penetrate.
   private verticalRate() { return 0.0012 / 60 / (this.params.thickness / DEPTH_LAYERS) ** 2; }
-  // Four lateral neighbors each <= .24 plus two depth neighbors.
+  // Four lateral neighbors each <= .24 plus two depth neighbors, plus drip runoff.
   // Keep the outgoing fraction below one for positivity and conservation.
-  private substeps() { return Math.max(1, Math.ceil((0.96 + 2 * this.verticalRate()) / 0.95)); }
+  private substeps() { return Math.max(1, Math.ceil((0.96 + 2 * this.verticalRate() + DRIP_OUTFLOW * this.params.drip) / 0.95)); }
   async init() {
     const pipelines = [];
     for (const [code, entryPoint] of [[depositCode, 'deposit'], [simulateCode, 'simulate']]) {
@@ -118,6 +150,7 @@ export class InkSimulation {
       { binding: 1, resource: { buffer: this.buffers[1-i] } },
       { binding: 2, resource: { buffer: this.paramBuffer } },
       { binding: 3, resource: { buffer: this.fiberBuffer } },
+      { binding: 4, resource: { buffer: this.reliefBuffer } },
     ] }));
   }
   stroke(x: number, y: number, px = x, py = y, seconds = 1/60, layer = 0) {
@@ -188,16 +221,19 @@ export class InkSimulation {
       return { state: Array.from(data.slice(i,i+4)), mobileAbsorption: Array.from(data.slice(i+4,i+7)), settledAbsorption: Array.from(data.slice(i+8,i+11)) };
     }
     const opticalMass = [0,0,0];
-    const layers = Array.from({length: DEPTH_LAYERS}, () => ({water: 0, pigment: 0}));
+    const layers = Array.from({length: DEPTH_LAYERS}, () => ({water: 0, pigment: 0, centerY: 0}));
     let water = 0, pigment = 0, mobile = 0, wet = 0, invalid = 0;
     for (let i = 0; i < data.length; i += 12) {
       layers[Math.floor(i / (GRID_SIZE*GRID_SIZE*12))].water += data[i];
       layers[Math.floor(i / (GRID_SIZE*GRID_SIZE*12))].pigment += data[i+1]+data[i+2];
+      // Pigment-weighted row (summed here, divided below) to track where ink runs.
+      layers[Math.floor(i / (GRID_SIZE*GRID_SIZE*12))].centerY += (data[i+1]+data[i+2]) * (Math.floor(i / (GRID_SIZE*12)) % GRID_SIZE + 0.5) / GRID_SIZE;
       water += data[i]; mobile += data[i+1]; pigment += data[i+1]+data[i+2];
       if (data[i] > 0.001) wet++;
       for(let c=0;c<3;c++) opticalMass[c] += data[i+4+c]+data[i+8+c];
       for (let j = 0; j < 12; j++) if (!Number.isFinite(data[i+j]) || data[i+j] < 0) invalid++;
     }
+    for (const layer of layers) layer.centerY = layer.pigment > 0 ? layer.centerY / layer.pigment : 0;
     return { water, pigment, mobile, wet, invalid, opticalMass, layers };
   }
 }

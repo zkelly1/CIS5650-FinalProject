@@ -3,7 +3,7 @@ import { initColorPicker } from './color-picker';
 import { SessionHistory, type Settings, type Input } from './session-history';
 import { BRUSH_PRESETS, initBrushPresets } from './brush-presets';
 import './style.css';
-import { InkSimulation, type InkParams } from './ink-simulation';
+import { DEFAULT_PARAMS, InkSimulation, type InkParams } from './ink-simulation';
 import { paperPoint, type Point } from './paper-view';
 import shaderCode from './paper.wgsl?raw';
 import { DEFAULT_PAPER, PAPER_NAMES, loadPaper, type Paper } from './papers';
@@ -373,7 +373,10 @@ async function main(): Promise<void> {
   let restoredStyle = captureSettings().style;
   async function applySettings(s: Settings) {
     const next = await loadPaper(device, s.paper);
-    simulation.setParams(s.ink); bristles.setParams(s.bristle); picker.setHex(s.color);
+    // Sessions recorded before drips existed replay without them.
+    const recorded: Partial<InkParams> = s.ink;
+    simulation.setParams({ drip: 0, dripThreshold: DEFAULT_PARAMS.dripThreshold, ...recorded });
+    bristles.setParams(s.bristle); picker.setHex(s.color);
     useBristles = s.useBristles; restoredStyle = s.style;
     if (paper !== next) { paper = next; bindGroups = makeBindGroups(); }
     paperModel = s.paperModel;

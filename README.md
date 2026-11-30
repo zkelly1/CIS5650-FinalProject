@@ -167,3 +167,31 @@ The eight layers are a coarse approximation. Amounts are in arbitrary units; no 
 Run Vite on port 5181, then `node tests/capture-seepage.mjs` and `python tests/make-seepage-gif.py`. The capture uses identical colored waves and material controls at 0.06, 0.15 and 0.60 mm, advances each by four simulated seconds, then freezes time for a 360-degree inspection. Labels annotate the recording; all ink and paper are rendered by the app. The script checks pigment/optical conservation, nonnegative finite states, blank backs before transport, thickness ordering, rear-face deposition and clearing on thickness changes. Results are in `performance/seepage-results.json`. Earlier milestone benchmarks and GIFs remain historical baselines; they do not describe this larger simulation.
 
 ![Paper thickness experiments](media/paper-seepage-demo.gif)
+
+## Drips on a vertical sheet
+
+The sheet hangs vertically. With **Drip speed** above 0, wet surface ink runs down the page; 0 (the default) turns drips off and leaves the simulation bit-identical to the version without them. **Drip threshold** is how much surface water the paper holds before it runs, so light strokes stay put while a loaded brush held in place or a wet wash drips. Down is the bottom edge of the sheet on both faces; rotating the view does not change it. Both settings belong to the sheet: brush presets keep them, and they are recorded in sessions. Sessions saved before drips existed replay without them.
+
+Try **Flowing Ink** with Drip speed 0.8 and Drip threshold 3.5, then hold the brush still for a moment.
+
+### Model
+
+Drips act only on the two surface layers, alongside the existing spreading, seepage, drying and settling:
+
+1. **Only excess water runs.** A cell holds `threshold * (0.5 + height)` of surface water; water above that is excess. Valleys of the paper hold less than peaks.
+2. **Running water flows down and downhill.** Excess moves to the cell below, and to the left or right neighbor when that neighbor's surface is lower. The paper's height map, box-blurred over 8 cells so fine grain does not scatter the flow, steers runs around peaks.
+3. **Deeper water runs faster.** The transfer grows with how far the water exceeds the threshold, so wetter spots outrun their surroundings and the edge of a wet stroke breaks into separate runs.
+4. **Running paths keep running.** Each cell remembers recent runoff in its previously unused fourth state value, which fades at a rate of 0.7 per second. A path that is running holds only 10% of its normal capacity, so a drip leaves a wet trail and travels on.
+
+Each transfer is computed from the upstream (donor) cell alone, so the two cells sharing an edge compute the same amount and water, pigment and optical mass are conserved, as in the existing flux. Pigment and color move with the donor's concentration. The bottom edge keeps zero outward flux, so water that reaches it collects there.
+
+Running water can leave a cell faster than diffusion, so the substep count now includes the largest possible runoff (2.5 × Drip speed). At Drip speed 0.8 and default thickness, each update runs 4 substeps instead of 2, about twice the simulation time; with drips off the count is unchanged.
+
+This is a heuristic surface-runoff model, not a thin-film or Navier–Stokes solver: there is no velocity or momentum, surface tension or bead formation, and the constants are tuned by eye rather than measured. The ideas follow two references:
+
+- [Kaneda, Kagawa and Yamashita (1993), Animation of Water Droplets on a Glass Plate](https://home.hiroshima-u.ac.jp/kin/publications/CA93/wdroplet.html): water runs only above a static critical weight and stops below a lower dynamic one, leaving water behind. Our threshold and running-path memory follow this idea on absorbent paper instead of glass.
+- [Curtis et al. (1997), Computer-Generated Watercolor](https://grail.cs.washington.edu/projects/watercolor/): the paper's slope steers surface flow. We use the smoothed height map as that slope.
+
+### Check
+
+With Vite on port 5181, run `node tests/validate-drip.mjs`. It checks that ink stays put with drips off, runs down the page when on, stays put below the threshold, runs down on the back face too, conserves pigment with finite, nonnegative state, survives brush preset changes, and that sessions record the setting while older sessions replay without drips.

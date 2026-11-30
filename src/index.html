@@ -66,6 +66,16 @@
           <input type="range" data-param="thickness" min="0.05" max="0.8" step="0.01" />
           <output></output>
         </label>
+        <label title="The sheet hangs vertically: surface water beyond what the paper holds runs down the page. 0 = no drips.">
+          <span>Drip speed</span>
+          <input type="range" data-param="drip" min="0" max="1" step="0.05" />
+          <output></output>
+        </label>
+        <label title="Surface water the paper holds before it starts to run. Higher = only very wet strokes drip.">
+          <span>Drip threshold</span>
+          <input type="range" data-param="dripThreshold" min="0.5" max="20" step="0.5" />
+          <output></output>
+        </label>
       </section>
       <section class="brush-presets" aria-label="Brush style presets">
         <label for="brush-style">Brush Style</label>

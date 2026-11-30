@@ -231,6 +231,9 @@ function validate(value: unknown, grid: number, papers: string[], styles: string
     const inkBounds = { diffusion: [0, .24], absorption: [0, 3], settling: [0, 5], waterLoad: [0, 12], radius: [1, 20], thickness: [.05, .8], roughness: [0, 1], dryness: [0, 1] };
     const bristleBounds = { bristleCount: [1, 1024], bristleRadius: [.3, 4], deformation: [0, 1], pressure: [0, 1], depletion: [0, 1], wetness: [0, 1] };
     for (const [key, [min, max]] of Object.entries(inkBounds)) if (!number(s.ink[key], min, max)) fail();
+    // Drip settings are optional: older sessions omit them and replay without drips.
+    const dripBounds = { drip: [0, 1], dripThreshold: [.5, 20] };
+    for (const [key, [min, max]] of Object.entries(dripBounds)) if (s.ink[key] !== undefined && !number(s.ink[key], min, max)) fail();
     for (const [key, [min, max]] of Object.entries(bristleBounds)) if (!number(s.bristle[key], min, max)) fail();
     if (!Number.isInteger(s.bristle.bristleCount) || typeof s.useBristles !== 'boolean' || !/^#[\da-f]{6}$/i.test(s.color)
       || (s.paperModel !== undefined && s.paperModel !== 'mapped-v2')

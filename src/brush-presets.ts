@@ -1,7 +1,7 @@
 import type { InkParams } from './ink-simulation';
 
-// Thickness belongs to the current sheet: changing brushes must never erase it.
-export type BrushSettings = Omit<InkParams, 'thickness'>;
+// Thickness and drips belong to the current sheet: changing brushes must never change them.
+export type BrushSettings = Omit<InkParams, 'thickness' | 'drip' | 'dripThreshold'>;
 export const BRUSH_PRESETS: { id: string; name: string; description: string; params: BrushSettings }[] = [
   { id: 'round-brush', name: 'Round Brush', description: 'A balanced brush for everyday ink strokes.',
     params: { diffusion: .18, absorption: .65, settling: 1.1, waterLoad: 5, radius: 8, roughness: 0, dryness: 0 } },
