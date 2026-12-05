@@ -10,6 +10,18 @@ struct Resolve { origin: vec2f, water: f32, layer: f32, absorption: vec3f, dryne
 @group(0) @binding(1) var<storage, read_write> accum: array<atomic<u32>>;
 @group(0) @binding(2) var<uniform> frame: Resolve;
 @group(0) @binding(3) var<storage, read> fiber: array<f32>;
+@group(0) @binding(4) var<storage, read_write> flags: array<atomic<u32>>;
+// Wakes the cell's tile, and the neighbor across any tile edge it sits on: this step's
+// flux carries edge ink across. Any change (even settled-only) must be simulated once to reach the other buffer.
+fn wake(xy: vec2u) {
+  let t = xy / TILE;
+  let l = xy % TILE;
+  atomicStore(&flags[t.y * TILES + t.x], 1u);
+  if (l.x == 0u && t.x > 0u) { atomicStore(&flags[t.y * TILES + t.x - 1u], 1u); }
+  if (l.x == TILE - 1u && t.x < TILES - 1u) { atomicStore(&flags[t.y * TILES + t.x + 1u], 1u); }
+  if (l.y == 0u && t.y > 0u) { atomicStore(&flags[(t.y - 1u) * TILES + t.x], 1u); }
+  if (l.y == TILE - 1u && t.y < TILES - 1u) { atomicStore(&flags[(t.y + 1u) * TILES + t.x], 1u); }
+}
 
 @compute @workgroup_size(8, 8)
 fn resolve(@builtin(global_invocation_id) id: vec3u) {
@@ -25,6 +37,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let level = frame.dryness - 0.15;
   let amount = f32(v) / FIXED * smoothstep(level - 0.15, level + 0.15, height);
   if (amount <= 0.0) { return; }
+  wake(xy);
   let i = u32(frame.layer) * N * N + k;
   let mass = amount * 1.5;
   let stuck = mass * min(1.0, frame.dryness * 2.0);

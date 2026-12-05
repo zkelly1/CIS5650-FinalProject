@@ -8,7 +8,8 @@ struct View {
   distance: f32,
   halfDepth: f32,
   relief: f32,  // normal-map lighting strength, 0 = flat paper
-  pad1: f32, pad2: f32,
+  showTiles: f32, // debug overlay (?tiles): tint tiles flagged for the next simulate step
+  pad2: f32,
 }
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -17,6 +18,7 @@ struct View {
 @group(0) @binding(2) var paperSampler: sampler;
 @group(0) @binding(3) var paperAlbedo: texture_2d<f32>;
 @group(0) @binding(4) var paperNormal: texture_2d<f32>;
+@group(0) @binding(5) var<storage, read> tileFlags: array<u32>;
 struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
@@ -114,5 +116,12 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
   // readable. Normalize so a flat, front-facing sheet retains its base color.
   let light = normalize(vec3f(-0.45, 0.55, 0.7));
   let lighting = (0.38 + 0.62 * max(dot(normal, light), 0.0)) / (0.38 + 0.62 * light.z);
-  return vec4f(toSRGB(lighting * color * (1.0 - 0.07 * clamp(optical.a, 0.0, 1.0))), 1);
+  var shaded = lighting * color * (1.0 - 0.07 * clamp(optical.a, 0.0, 1.0));
+  // Tiles are columns through every layer, so both faces show the same flags.
+  let t = p / TILE;
+  if (view.showTiles > 0.5 && input.face < 2u && tileFlags[t.y * TILES + t.x] != 0u) {
+    let edge = any(p % TILE == vec2u(0u));
+    shaded = mix(shaded, vec3f(1.0, 0.35, 0.05), select(0.25, 0.7, edge));
+  }
+  return vec4f(toSRGB(shaded), 1);
 }

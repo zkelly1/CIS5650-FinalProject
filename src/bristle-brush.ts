@@ -15,7 +15,7 @@ export interface BristleParams {
   wetness: number;       // how wet the brush is (0 to 1)
 }
 export const MAX_BRISTLES = 1024;
-export const DEFAULT_BRISTLE_PARAMS: BristleParams = { bristleCount: 192, bristleRadius: 0.6, deformation: 0, pressure: 0, depletion: 0.5, wetness: 0.1 };
+export const DEFAULT_BRISTLE_PARAMS: BristleParams = { bristleCount: 192, bristleRadius: 0.6, deformation: 0, pressure: 0, depletion: 0.5, wetness: 1 };
 export const PRESSURE_SPREAD = 1.5;
 export const BRISTLE_SLIDERS: { key: keyof BristleParams; label: string; min: number; max: number; step: number; title: string }[] = [
   { key: 'bristleCount', label: 'Bristles', min: 4, max: MAX_BRISTLES, step: 1, title: 'Number of bristles in the brush tip.' },
@@ -23,7 +23,6 @@ export const BRISTLE_SLIDERS: { key: keyof BristleParams; label: string; min: nu
   { key: 'deformation', label: 'Deformation', min: 0, max: 1, step: 0.05, title: 'How far bristles bend and drag behind the brush. 0 = rigid round tip.' },
   { key: 'pressure', label: 'Pressure', min: 0, max: 1, step: 0.05, title: 'How hard the brush is pressed into the page. More pressure splays the bristles into a wider stroke.' },
   { key: 'depletion', label: 'Ink depletion', min: 0, max: 1, step: 0.05, title: 'How fast bristles run out of ink. Higher = strokes break up into dry-brush hairs sooner. Refills on each new stroke.' },
-  { key: 'wetness', label: 'Bristle wetness', min: 0, max: 1, step: 0.05, title: 'Water carried by the bristles, as a fraction of the water load. Low = dry brush with crisp hair lines; high = hairs bleed together.' },
 ];
 
 const SUBSTEP = 3;
@@ -105,16 +104,16 @@ export class BristleBrush {
     this.layer = layer;
     const Rp = FALLOFF * R, rp = FALLOFF * r;
     const time = Math.min(0.1, Math.max(0, seconds)) * 60;
-    const mass = time * (Math.PI * Rp * Rp + 2 * Rp * L) / (1 + L / 16);
+    const mass = time * Math.PI * Rp * Rp;
     const k = seg ? Math.min(MAX_SUBSTEPS, Math.ceil(L / SUBSTEP)) : 0;
     const dab = mass / (n * Math.PI * rp * rp);
     if (reset || !k) this.push(ax, ay, ax, ay, reset, k ? 0 : dab, max_tip_reach);
     for (let j = 1; j <= k; j++) {
-      const t = j / k, s = (j - 1) / k, l = L / k;
+      const t = j / k, s = (j - 1) / k;
       const d = [this.dir[0] * 0.7 + seg![0] * 0.3, this.dir[1] * 0.7 + seg![1] * 0.3];
       const dl = Math.hypot(d[0], d[1]) || 1;
       this.dir = [d[0] / dl, d[1] / dl];
-      this.push(ax + dx * t, ay + dy * t, ax + dx * s, ay + dy * s, false, mass / k / (n * (Math.PI * rp * rp + 2 * rp * l)), max_tip_reach);
+      this.push(ax + dx * t, ay + dy * t, ax + dx * s, ay + dy * s, false, dab / k, max_tip_reach);
     }
     this.last = [bx, by];
     this.reach = max_tip_reach;
@@ -123,7 +122,7 @@ export class BristleBrush {
 
   private push(cx: number, cy: number, pcx: number, pcy: number, reset: boolean, amount: number, reach: number) {
     const { bristleCount: n, bristleRadius: r, deformation: def, depletion } = this.params;
-    const margin = reach + 1.5 * r + 2;
+    const margin = reach + 1.5 * Math.max(r, 0.75) + 2;
     this.pending.push({
       data: new Float32Array([cx, cy, pcx, pcy, ...this.dir, this.spreadRadius(), r, def, amount, depletion, reset ? 1 : 0, n, reach, 0, 0]),
       box: [Math.min(cx, pcx) - margin, Math.min(cy, pcy) - margin, Math.max(cx, pcx) + margin, Math.max(cy, pcy) + margin],
@@ -153,6 +152,7 @@ export class BristleBrush {
       if (!group) this.resolveGroups.set(key, group = this.device.createBindGroup({ layout: this.resolve.getBindGroupLayout(0), entries: [
         { binding: 0, resource: { buffer: cells } }, { binding: 1, resource: { buffer: this.accum } }, { binding: 2, resource: { buffer: uniform } },
         { binding: 3, resource: { buffer: this.sim.fiberBuffer } },
+        { binding: 4, resource: { buffer: this.sim.tileFlags } },
       ] }));
       pass.setPipeline(this.resolve);
       pass.setBindGroup(0, group);

@@ -45,6 +45,7 @@ export class SessionHistory {
   private pending: Input[] = [];
   private started = false;
   private blocking = false;
+  private seekTarget: number | null = null;
   private ticks: number[] = [0];
   private changed = () => {};
   constructor(private host: Host, private grid: number, private papers: string[], private styles: string[]) {
@@ -80,13 +81,15 @@ export class SessionHistory {
     this.operation = this.operation.catch(() => {}).then(task);
     return this.operation;
   }
-  stop() { this.generation++; this.playing = false; this.changed(); }
+  stop() { this.generation++; this.playing = false; this.seekTarget = null; this.changed(); }
   async seek(target: number) {
     if (this.blocking) return;
     this.stop();
     const ticket = this.generation;
     target = Math.max(0, Math.min(this.frames.length, Math.round(target)));
     this.live = false;
+    this.seekTarget = target;
+    this.changed();
     return this.enqueue(async () => {
       if (ticket !== this.generation) return;
       this.busy = true; this.host.lock(true); this.changed();
@@ -103,7 +106,10 @@ export class SessionHistory {
           }
         }
         await this.host.settled(); this.host.sync();
-      } finally { this.busy = false; this.host.lock(false); this.changed(); }
+      } finally {
+        if (ticket === this.generation) this.seekTarget = null;
+        this.busy = false; this.host.lock(false); this.changed();
+      }
     });
   }
   undo() { return this.seek([...this.actions].reverse().find(start => start < this.cursor) ?? 0); }
@@ -189,6 +195,8 @@ export class SessionHistory {
     const save = el<HTMLButtonElement>('export-session'), open = el<HTMLButtonElement>('import-session');
     const file = el<HTMLInputElement>('session-file');
     const run = (task: () => Promise<unknown>) => { message.textContent = ''; void task().catch(error => { message.textContent = `Session: ${error.message}`; }); };
+    let scrubbing = false;
+    const formatTime = (frame: number) => `${(this.ticks[frame] / 60).toFixed(1)} / ${(this.ticks[this.frames.length] / 60).toFixed(1)} s`;
     this.changed = () => {
       undo.disabled = this.locked || !this.actions.some(start => start < this.cursor);
       redo.disabled = this.locked || this.cursor === this.frames.length;
@@ -196,13 +204,34 @@ export class SessionHistory {
       play.textContent = this.playing ? 'Pause playback' : 'Play';
       save.disabled = open.disabled = this.locked;
       timeline.disabled = !this.frames.length || this.blocking;
-      timeline.max = String(this.frames.length); timeline.value = String(this.cursor);
-      output.textContent = `${(this.ticks[this.cursor] / 60).toFixed(1)} / ${(this.ticks[this.frames.length] / 60).toFixed(1)} s`;
+      if (!scrubbing) {
+        const shown = this.seekTarget ?? this.cursor;
+        timeline.max = String(this.frames.length);
+        timeline.value = String(shown);
+        output.textContent = formatTime(shown);
+      }
       el('session-mode').textContent = this.busy ? 'Restoring…' : this.playing ? 'Playing' : this.live ? 'Recording' : 'Paused · draw or edit to continue from here';
     };
     undo.onclick = () => run(() => this.undo()); redo.onclick = () => run(() => this.redo());
     play.onclick = () => run(() => this.play());
-    timeline.oninput = () => run(() => this.seek(Number(timeline.value)));
+    timeline.addEventListener('pointerdown', () => {
+      if (timeline.disabled) return;
+      scrubbing = true;
+      this.stop();
+      this.live = false;
+    });
+    const finishScrub = () => {
+      if (!scrubbing) return;
+      scrubbing = false;
+      run(() => this.seek(Number(timeline.value)));
+    };
+    window.addEventListener('pointerup', finishScrub);
+    window.addEventListener('pointercancel', finishScrub);
+    timeline.oninput = () => {
+      const target = Math.max(0, Math.min(this.frames.length, Math.round(Number(timeline.value))));
+      output.textContent = formatTime(target);
+      if (!scrubbing) run(() => this.seek(target));
+    };
     el<HTMLSelectElement>('session-speed').onchange = event => { this.speed = Number((event.target as HTMLSelectElement).value); };
     save.onclick = () => run(async () => {
       const blob = await this.exportBlob(), url = URL.createObjectURL(blob);

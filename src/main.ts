@@ -14,6 +14,7 @@ const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const resetButton = document.querySelector<HTMLButtonElement>('#reset')!;
 const paperSelect = document.querySelector<HTMLSelectElement>('#paper')!;
+const showTiles = new URLSearchParams(location.search).has('tiles'); // debug: tint active simulation tiles
 
 // Tracks whether rendering has been stopped because of a GPU error.
 // The device-lost and uncaptured-error handlers in getGPU() set this to true.
@@ -121,6 +122,7 @@ async function main(): Promise<void> {
         { binding: 2, resource: paperSampler },
         { binding: 3, resource: paper.albedo.createView() },
         { binding: 4, resource: paper.normal.createView() },
+        { binding: 5, resource: { buffer: simulation.tileFlags } },
       ],
     }));
   }
@@ -130,9 +132,10 @@ async function main(): Promise<void> {
   let accumulator = 0;
   let lastTime = performance.now();
   const frameTimes: number[] = [];
+  const DEFAULT_DISTANCE = 2.7;
   let yaw = 0;
   let pitch = 0;
-  let distance = 4;
+  let distance = DEFAULT_DISTANCE;
   let depthTexture: GPUTexture;
 
   // 5. Input renders immediately; animation advances a fixed 60 Hz simulation.
@@ -140,7 +143,7 @@ async function main(): Promise<void> {
   function render(steps = 0, frameQuery?: GPUQuerySet, resolveBuffer?: GPUBuffer, readBuffer?: GPUBuffer): void {
     if (stoppedRendering || !context || !depthTexture) return;
     device.queue.writeBuffer(viewBuffer, 0, new Float32Array([
-      canvas.width / canvas.height, yaw, pitch, distance, simulation.params.thickness * 0.1, paper.relief, 0, 0,
+      canvas.width / canvas.height, yaw, pitch, distance, simulation.params.thickness * 0.1, paper.relief, showTiles ? 1 : 0, 0,
     ]));
     if (!applyingHistory) history?.record(steps);
     const encoder = device.createCommandEncoder({ label: 'Paper frame' });
@@ -283,7 +286,7 @@ async function main(): Promise<void> {
   function resetView(): void {
     if (drag) return;
     yaw = pitch = 0;
-    distance = 4;
+    distance = DEFAULT_DISTANCE;
     render();
   }
   resetButton.addEventListener('click', resetView);
@@ -318,8 +321,13 @@ async function main(): Promise<void> {
   });
   for (const input of sliderInputs) {
     input.addEventListener('input', () => {
-      simulation.setParams({ [input.dataset.param as keyof InkParams]: Number(input.value) });
-      input.nextElementSibling!.textContent = Number(input.value).toString();
+      const key = input.dataset.param as keyof InkParams;
+      const value = Number(input.value);
+      const change: Partial<InkParams> = key === 'drip'
+        ? { drip: value, dripThreshold: Math.round((6 - 4.5 * value) * 10) / 10 }
+        : { [key]: value };
+      simulation.setParams(change);
+      input.nextElementSibling!.textContent = value.toString();
       brushPresets.sync();
       render();
     });
@@ -494,13 +502,22 @@ async function main(): Promise<void> {
       paper: () => ({ name: paper.name, model: paperModel, albedoFormat: paper.albedo.format,
         normalFormat: paper.normal.format, albedoMips: paper.albedo.mipLevelCount, normalMips: paper.normal.mipLevelCount,
         fiber: contactFiber() ? Array.from(contactFiber()!) : null }),
-      stateHash: async () => {
+      // other = hash the ping-pong buffer not currently displayed.
+      stateHash: async (other = false) => {
         const read = device.createBuffer({ size: STATE_BUFFER_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
         const encoder = device.createCommandEncoder();
-        encoder.copyBufferToBuffer(simulation.buffers[simulation.current], 0, read, 0, STATE_BUFFER_BYTES);
+        encoder.copyBufferToBuffer(simulation.buffers[other ? 1 - simulation.current : simulation.current], 0, read, 0, STATE_BUFFER_BYTES);
         device.queue.submit([encoder.finish()]); await read.mapAsync(GPUMapMode.READ);
         const hash = await crypto.subtle.digest('SHA-256', read.getMappedRange());
         read.unmap(); read.destroy(); return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+      },
+      // Tiles dispatched by the most recent simulate step (debug readback only).
+      activeTiles: async () => {
+        const read = device.createBuffer({ size: 12, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(simulation.tileArgs, 0, read, 0, 12);
+        device.queue.submit([encoder.finish()]); await read.mapAsync(GPUMapMode.READ);
+        const count = new Uint32Array(read.getMappedRange())[0]; read.unmap(); read.destroy(); return count;
       },
       benchmark: () => simulation.benchmark(),
       configuration: { grid: [GRID_SIZE, GRID_SIZE, DEPTH_LAYERS], stateMiB: 2 * STATE_BUFFER_BYTES / 1024 ** 2 },
@@ -512,7 +529,7 @@ async function main(): Promise<void> {
       step: async (n: number) => { for(let i=0;i<n;i++) render(1); await device.queue.onSubmittedWorkDone(); },
       render: () => render(), read: () => simulation.read(),
       sample: (x: number, y: number, layer = 0) => simulation.read({x,y,layer}),
-      view: (y: number, p = 0, d = 4) => { yaw=y; pitch=p; distance=d; render(); },
+      view: (y: number, p = 0, d = DEFAULT_DISTANCE) => { yaw=y; pitch=p; distance=d; render(); },
       params: (p: Partial<InkParams>) => { simulation.setParams(p); syncSliders(); brushPresets.sync(); render(); },
       color: (hex: string) => picker.setHex(hex),
       frames: () => frameTimes.slice(),

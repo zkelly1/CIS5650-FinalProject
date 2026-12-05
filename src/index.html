@@ -20,71 +20,9 @@
           <button id="clear" type="button">Clear paper</button>
         </div>
       </header>
-      <div class="settings">
-      <section class="sliders" aria-label="Ink and paper parameters">
-        <label class="preset" title="Paper texture. Add more by placing a folder of maps in the paper/ directory.">
-          <span>Paper</span>
-          <select id="paper"></select>
-        </label>
-        <label title="How fast water spreads between neighbouring cells. Higher = wider bleed.">
-          <span>Diffusion</span>
-          <input type="range" data-param="diffusion" min="0.02" max="0.24" step="0.01" />
-          <output></output>
-        </label>
-        <label title="Effective water loss to drying. Higher = bleeding stops sooner.">
-          <span>Drying</span>
-          <input type="range" data-param="absorption" min="0.1" max="3" step="0.05" />
-          <output></output>
-        </label>
-        <label title="How quickly floating pigment fixes to the paper. Lower = more feathering.">
-          <span>Settling</span>
-          <input type="range" data-param="settling" min="0.1" max="5" step="0.1" />
-          <output></output>
-        </label>
-        <label title="Water deposited by the brush. Pigment stays fixed, so more water = thinner, wetter wash.">
-          <span>Water load</span>
-          <input type="range" data-param="waterLoad" min="1" max="12" step="0.5" />
-          <output></output>
-        </label>
-        <label title="Brush core radius in paper cells.">
-          <span>Brush radius</span>
-          <input type="range" data-param="radius" min="1" max="20" step="1" />
-          <output></output>
-        </label>
-        <label title="Paper fibre variation. 0 = perfectly uniform, 1 = fibrous, uneven bleeding.">
-          <span>Paper roughness</span>
-          <input type="range" data-param="roughness" min="0" max="1" step="0.05" />
-          <output></output>
-        </label>
-        <label title="How dry the brush is. A dry brush carries less water and only touches the paper's high points, so rough paper shows through the stroke.">
-          <span>Brush dryness</span>
-          <input type="range" data-param="dryness" min="0" max="1" step="0.05" />
-          <output></output>
-        </label>
-        <label title="Sheet thickness in millimeters. Changing this starts a fresh sheet. Thinner paper lets ink reach the back sooner.">
-          <span>Thickness (mm)<small style="display:block;font-size:10px;opacity:.75">Changes clear paper</small></span>
-          <input type="range" data-param="thickness" min="0.05" max="0.8" step="0.01" />
-          <output></output>
-        </label>
-        <label title="The sheet hangs vertically: surface water beyond what the paper holds runs down the page. 0 = no drips.">
-          <span>Drip speed</span>
-          <input type="range" data-param="drip" min="0" max="1" step="0.05" />
-          <output></output>
-        </label>
-        <label title="Surface water the paper holds before it starts to run. Higher = only very wet strokes drip.">
-          <span>Drip threshold</span>
-          <input type="range" data-param="dripThreshold" min="0.5" max="20" step="0.5" />
-          <output></output>
-        </label>
-      </section>
-      <section class="brush-presets" aria-label="Brush style presets">
-        <label for="brush-style">Brush Style</label>
-        <select id="brush-style" aria-describedby="brush-description brush-preserve"></select>
-        <p id="brush-description"></p>
-        <button id="reset-sliders" type="button">Restore preset</button>
-        <p id="brush-preserve">Keeps ink color and paper thickness.</p>
-      </section>
-      <section class="color-picker" aria-label="Ink color">
+      <div class="workspace">
+      <aside class="settings" aria-label="Settings">
+      <section class="color-picker color-panel" aria-label="Ink color">
         <div class="color-plane">
           <div id="color-field" role="slider" tabindex="0" aria-label="Ink saturation and brightness; use arrow keys" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
             <span id="color-cursor"></span>
@@ -109,7 +47,101 @@
           <p id="color-error" aria-live="polite"></p>
         </div>
       </section>
+      <div class="settings-scroll">
+      <details class="panel" open>
+        <summary>Brush</summary>
+        <div class="panel-body">
+          <div class="brush-presets" aria-label="Brush style presets">
+            <label for="brush-style">Brush Style</label>
+            <select id="brush-style" aria-describedby="brush-description brush-preserve"></select>
+            <p id="brush-description"></p>
+            <button id="reset-sliders" type="button">Restore preset</button>
+            <p id="brush-preserve">Keeps ink color and paper thickness.</p>
+          </div>
+          <div class="sliders">
+            <label title="Brush core radius in paper cells.">
+              <span>Brush radius</span>
+              <input type="range" data-param="radius" min="1" max="20" step="1" />
+              <output></output>
+            </label>
+            <label title="Water deposited by the brush. Pigment stays fixed, so more water = thinner, wetter wash.">
+              <span>Water load</span>
+              <input type="range" data-param="waterLoad" min="1" max="12" step="0.5" />
+              <output></output>
+            </label>
+            <label title="How dry the brush is. A dry brush carries less water and only touches the paper's high points, so rough paper shows through the stroke.">
+              <span>Brush dryness</span>
+              <input type="range" data-param="dryness" min="0" max="1" step="0.05" />
+              <output></output>
+            </label>
+          </div>
+        </div>
+      </details>
+      <details class="panel" open>
+        <summary>Bristle Tip</summary>
+        <div class="panel-body">
+          <div class="sliders" id="bristle-sliders" aria-label="Bristle brush parameters"></div>
+        </div>
+      </details>
+      <details class="panel" open>
+        <summary>Paper</summary>
+        <div class="panel-body">
+          <div class="sliders" aria-label="Paper parameters">
+            <label class="preset" title="Paper texture. Add more by placing a folder of maps in the paper/ directory.">
+              <span>Paper</span>
+              <select id="paper"></select>
+            </label>
+            <label title="Paper fibre variation. 0 = perfectly uniform, 1 = fibrous, uneven bleeding.">
+              <span>Paper roughness</span>
+              <input type="range" data-param="roughness" min="0" max="1" step="0.05" />
+              <output></output>
+            </label>
+            <label title="Sheet thickness in millimeters. Changing this starts a fresh sheet. Thinner paper lets ink reach the back sooner.">
+              <span>Thickness (mm)<small style="display:block;font-size:10px;opacity:.75">Changes clear paper</small></span>
+              <input type="range" data-param="thickness" min="0.05" max="0.8" step="0.01" />
+              <output></output>
+            </label>
+          </div>
+        </div>
+      </details>
+      <details class="panel" open>
+        <summary>Ink &amp; Drying</summary>
+        <div class="panel-body">
+          <div class="sliders" aria-label="Ink simulation parameters">
+            <label title="How fast water spreads between neighbouring cells. Higher = wider bleed.">
+              <span>Diffusion</span>
+              <input type="range" data-param="diffusion" min="0.02" max="0.24" step="0.01" />
+              <output></output>
+            </label>
+            <label title="Effective water loss to drying. Higher = bleeding stops sooner.">
+              <span>Drying</span>
+              <input type="range" data-param="absorption" min="0.1" max="3" step="0.05" />
+              <output></output>
+            </label>
+            <label title="How quickly floating pigment fixes to the paper. Lower = more feathering.">
+              <span>Settling</span>
+              <input type="range" data-param="settling" min="0.1" max="5" step="0.1" />
+              <output></output>
+            </label>
+          </div>
+        </div>
+      </details>
+      <details class="panel" open>
+        <summary>Gravity &amp; Drips</summary>
+        <div class="panel-body">
+          <div class="sliders" aria-label="Gravity and drip parameters">
+            <label title="The sheet hangs vertically: higher values make wet ink run down the page faster and sooner. 0 = no drips.">
+              <span>Gravity / Drips</span>
+              <input type="range" data-param="drip" min="0" max="1" step="0.05" />
+              <output></output>
+            </label>
+          </div>
+        </div>
+      </details>
       </div>
+      </aside>
+      <div class="stage">
+      <canvas id="canvas" aria-label="Smooth paper. Drag to draw. Shift-drag or right-drag to rotate. Scroll to zoom. Arrow keys rotate; plus and minus zoom; R resets the view." tabindex="0"></canvas>
       <section class="session-controls" aria-label="Drawing history and playback">
         <div class="session-actions">
           <button id="undo" type="button" title="Undo (Ctrl/Cmd+Z)">Undo</button>
@@ -130,7 +162,8 @@
         <p id="session-mode">Recording</p>
         <p id="session-message" role="status"></p>
       </section>
-      <canvas id="canvas" aria-label="Smooth paper. Drag to draw. Shift-drag or right-drag to rotate. Scroll to zoom. Arrow keys rotate; plus and minus zoom; R resets the view." tabindex="0"></canvas>
+      </div>
+      </div>
       <footer>
         <span id="status" role="status">Initializing WebGPU…</span>
         <span>Draw: drag · Rotate: Shift/right-drag or arrows · Zoom: scroll or +/− · R: reset view</span>

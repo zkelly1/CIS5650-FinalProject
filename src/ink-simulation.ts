@@ -1,7 +1,8 @@
-import { GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES, shaderSource } from './gpu-grid';
+import { GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES, TILE_COUNT, shaderSource } from './gpu-grid';
 import { absorptionFromHex } from './ink-color';
 import depositCode from './deposit.wgsl?raw';
 import simulateCode from './simulate.wgsl?raw';
+import compactCode from './compact.wgsl?raw';
 
 export interface InkParams {
   diffusion: number;  // water spread per step, max stable ~0.24
@@ -91,6 +92,8 @@ export class InkSimulation {
   params: InkParams = { ...DEFAULT_PARAMS };
   private deposit!: GPUComputePipeline;
   private simulate!: GPUComputePipeline;
+  private compact!: GPUComputePipeline;
+  private compactGroup!: GPUBindGroup;
   private groups: GPUBindGroup[] = [];
   private pending: number[][] = [];
   /** Optical absorption of the current ink (read by the bristle brush too). */
@@ -104,12 +107,20 @@ export class InkSimulation {
   private reliefBuffer: GPUBuffer;
   private reliefSource?: Float32Array; // map the relief buffer was last smoothed from
   private proceduralFiber = makeFiberMap(GRID_SIZE);
+  /** Per tile: nonzero = simulate it next step. Set by simulate, deposits and the bristle resolve. */
+  readonly tileFlags: GPUBuffer;
+  private tileList: GPUBuffer;
+  /** Indirect dispatch args (active tile count, 1, layers); readable for tests. */
+  readonly tileArgs: GPUBuffer;
   constructor(readonly device: GPUDevice) {
     this.buffers = [0, 1].map(() => device.createBuffer({ size: STATE_BUFFER_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }));
     this.paramBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.fiberBuffer = device.createBuffer({ size: GRID_SIZE * GRID_SIZE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.reliefBuffer = device.createBuffer({ size: GRID_SIZE * GRID_SIZE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.tileFlags = device.createBuffer({ label: 'Tile flags', size: TILE_COUNT * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.tileList = device.createBuffer({ label: 'Active tiles', size: TILE_COUNT * 4, usage: GPUBufferUsage.STORAGE });
+    this.tileArgs = device.createBuffer({ label: 'Active tile dispatch', size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.setFiberMap();
     this.setParams({});
   }
@@ -137,20 +148,26 @@ export class InkSimulation {
   private substeps() { return Math.max(1, Math.ceil((0.96 + 2 * this.verticalRate() + DRIP_OUTFLOW * this.params.drip) / 0.95)); }
   async init() {
     const pipelines = [];
-    for (const [code, entryPoint] of [[depositCode, 'deposit'], [simulateCode, 'simulate']]) {
+    for (const [code, entryPoint] of [[depositCode, 'deposit'], [simulateCode, 'simulate'], [compactCode, 'compact']]) {
       const module = this.device.createShaderModule({ code: shaderSource(code) });
       const info = await module.getCompilationInfo();
       const errors = info.messages.filter(m => m.type === 'error');
       if (errors.length) throw Error(errors.map(m => m.message).join('\n'));
       pipelines.push(await this.device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } }));
     }
-    [this.deposit, this.simulate] = pipelines;
+    [this.deposit, this.simulate, this.compact] = pipelines;
+    this.compactGroup = this.device.createBindGroup({ layout: this.compact.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: this.tileFlags } }, { binding: 1, resource: { buffer: this.tileList } },
+      { binding: 2, resource: { buffer: this.tileArgs } },
+    ] });
     this.groups = [0, 1].map(i => this.device.createBindGroup({ layout: this.simulate.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: this.buffers[i] } },
       { binding: 1, resource: { buffer: this.buffers[1-i] } },
       { binding: 2, resource: { buffer: this.paramBuffer } },
       { binding: 3, resource: { buffer: this.fiberBuffer } },
       { binding: 4, resource: { buffer: this.reliefBuffer } },
+      { binding: 5, resource: { buffer: this.tileList } },
+      { binding: 6, resource: { buffer: this.tileFlags } },
     ] }));
   }
   stroke(x: number, y: number, px = x, py = y, seconds = 1/60, layer = 0) {
@@ -166,6 +183,7 @@ export class InkSimulation {
       pass.setBindGroup(0, this.device.createBindGroup({ layout: this.deposit.getBindGroupLayout(0), entries: [
         { binding: 0, resource: { buffer: this.buffers[this.current] } }, { binding: 1, resource: { buffer } },
         { binding: 2, resource: { buffer: this.fiberBuffer } },
+        { binding: 3, resource: { buffer: this.tileFlags } },
       ] }));
       const span = 2 * (data[5] * 1.5 + 1) + 1; // matches the shader's margin around the segment
       pass.dispatchWorkgroups(Math.ceil((Math.abs(data[2]-data[0])+span)/8), Math.ceil((Math.abs(data[3]-data[1])+span)/8));
@@ -174,15 +192,19 @@ export class InkSimulation {
     this.pending = [];
     const count = steps * this.substeps();
     for (let i = 0; i < count; i++) {
-      const pass = encoder.beginComputePass(querySet && (i === 0 || i === count-1) ? { timestampWrites: { querySet, ...(i === 0 ? { beginningOfPassWriteIndex: 0 } : {}), ...(i === count-1 ? { endOfPassWriteIndex: 1 } : {}) } } : {});
+      // Rebuild the active list every substep: ink can cross a tile edge on any step.
+      const compact = encoder.beginComputePass(querySet && i === 0 ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } } : {});
+      compact.setPipeline(this.compact); compact.setBindGroup(0, this.compactGroup);
+      compact.dispatchWorkgroups(1); compact.end();
+      const pass = encoder.beginComputePass(querySet && i === count-1 ? { timestampWrites: { querySet, endOfPassWriteIndex: 1 } } : {});
       pass.setPipeline(this.simulate); pass.setBindGroup(0, this.groups[this.current]);
-      pass.dispatchWorkgroups(GRID_SIZE/8, GRID_SIZE/8, DEPTH_LAYERS); pass.end(); this.current = 1-this.current;
+      pass.dispatchWorkgroupsIndirect(this.tileArgs, 0); pass.end(); this.current = 1-this.current;
     }
   }
   clear() {
     this.pending = [];
     const encoder = this.device.createCommandEncoder();
-    for (const buffer of this.buffers) encoder.clearBuffer(buffer);
+    for (const buffer of [...this.buffers, this.tileFlags, this.tileArgs]) encoder.clearBuffer(buffer);
     this.device.queue.submit([encoder.finish()]);
   }
   async benchmark() {
