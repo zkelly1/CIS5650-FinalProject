@@ -181,7 +181,7 @@ export class BristleBrush {
     this.pending = [];
   }
 
-  clear() { this.pending = []; this.needsReset = true; }
+  clear() { this.pending = []; this.needsReset = true; this.last = undefined; this.dir = [1, 0]; this.reach = 0; this.layer = 0; }
 
   destroy() {
     for (const buffer of [this.bristles, this.accum, ...this.resolveUniforms, ...this.uniforms]) buffer.destroy();

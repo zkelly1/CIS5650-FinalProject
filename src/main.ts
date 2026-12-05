@@ -1,8 +1,9 @@
 import { shaderSource, GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES } from './gpu-grid';
 import { initColorPicker } from './color-picker';
-import { initBrushPresets } from './brush-presets';
+import { SessionHistory, type Settings, type Input } from './session-history';
+import { BRUSH_PRESETS, initBrushPresets } from './brush-presets';
 import './style.css';
-import { InkSimulation, type InkParams } from './ink-simulation';
+import { DEFAULT_PARAMS, InkSimulation, type InkParams } from './ink-simulation';
 import { paperPoint, type Point } from './paper-view';
 import shaderCode from './paper.wgsl?raw';
 import { DEFAULT_PAPER, PAPER_NAMES, loadPaper, type Paper } from './papers';
@@ -100,11 +101,18 @@ async function main(): Promise<void> {
   await simulation.init();
   // Bristle brush: an alternative brush tip made of individual hairs.
   const bristles = new BristleBrush(device, simulation); await bristles.init();
+  let history: SessionHistory | undefined;
+  let applyingHistory = false;
+  let editingLocked = false;
   let useBristles = false;
-  const picker = initColorPicker(hex => simulation.setColor(hex));
+  let inkColor = '#0e1116';
+  const picker = initColorPicker(hex => { inkColor = hex; simulation.setColor(hex); });
   // The whole sheet maps onto the paper texture once, with linear filtering.
-  const paperSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  const paperSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 });
   let paper: Paper = await loadPaper(device, DEFAULT_PAPER);
+  let paperModel: Settings['paperModel'] = 'mapped-v2';
+  // Keep the simulation of pre-height-map session files reproducible.
+  const contactFiber = () => !paperModel && paper.name === 'origami' ? undefined : paper.fiber;
   function makeBindGroups(): GPUBindGroup[] {
     return simulation.buffers.map(buffer => device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0), entries: [
@@ -134,6 +142,7 @@ async function main(): Promise<void> {
     device.queue.writeBuffer(viewBuffer, 0, new Float32Array([
       canvas.width / canvas.height, yaw, pitch, distance, simulation.params.thickness * 0.1, paper.relief, 0, 0,
     ]));
+    if (!applyingHistory) history?.record(steps);
     const encoder = device.createCommandEncoder({ label: 'Paper frame' });
     if (frameQuery) {
       encoder.beginComputePass({ timestampWrites: { querySet: frameQuery, beginningOfPassWriteIndex: 0 } }).end();
@@ -175,7 +184,7 @@ async function main(): Promise<void> {
 
   // 6. Drawing and navigation are separate gestures. Ray picking uses exactly
   // the same camera and rotation as the vertex shader, including the back face.
-  let drag: { id: number; x: number; y: number; rotate: boolean; previous?: Point } | undefined;
+  let drag: { id: number; x: number; y: number; rotate: boolean; drawing?: boolean; previous?: Point } | undefined;
   function hit(event: PointerEvent): Point | undefined {
     const rect = canvas.getBoundingClientRect();
     return paperPoint(
@@ -188,11 +197,15 @@ async function main(): Promise<void> {
   function drawPoint(point: Point, previous?: Point, time = performance.now()): void {
     if (previous?.layer !== point.layer) previous = undefined;
     // BRISTLE: stylus hook, later: bristles.setPressure(event.pressure) (same [0,1] scale as the slider).
-    (useBristles ? bristles : simulation).stroke(point.x, point.y, previous?.x, previous?.y, previous ? (time-sampleTime)/1000 : 1/60, point.layer);
+    const args = [point.x, point.y, previous?.x ?? point.x, previous?.y ?? point.y,
+      Math.min(.1, Math.max(0, previous ? (time-sampleTime)/1000 : 1/60)), point.layer];
+    history?.input({ kind: 'stroke', args });
+    (useBristles ? bristles : simulation).stroke(args[0], args[1], args[2], args[3], args[4], args[5]);
     sampleTime = time;
   }
   canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas.addEventListener('pointerdown', (event) => {
+    if (editingLocked) return;
     if ((event.button !== 0 && event.button !== 2) || drag) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
@@ -203,6 +216,10 @@ async function main(): Promise<void> {
     if (!rotate) {
       drag.previous = hit(event);
       if (drag.previous) {
+        history?.begin();
+        drag.drawing = true;
+        history?.input({ kind: 'begin' });
+        accumulator = 0;
         bristles.beginStroke(drag.previous.x, drag.previous.y); // BRISTLE:
         drawPoint(drag.previous, undefined, event.timeStamp);
 
@@ -223,6 +240,8 @@ async function main(): Promise<void> {
       for (const sample of samples.length ? samples : [event]) {
         const point = hit(sample);
         if (point) {
+          if (!drag.drawing) { history?.begin(); drag.drawing = true; }
+          if (!drag.previous) { history?.input({ kind: 'begin' }); bristles.beginStroke(); }
           drawPoint(point, drag.previous, sample.timeStamp);
 
         }
@@ -248,7 +267,7 @@ async function main(): Promise<void> {
     canvas.addEventListener(name, () => { drag = undefined; canvas.style.cursor = 'crosshair'; });
   }
   function zoom(factor: number): void {
-    if (drag) return;
+    if (editingLocked || drag) return;
     // Keep the camera outside the entire rotated square (radius sqrt(2)).
     distance = Math.max(1.8, Math.min(10, distance * factor));
     render();
@@ -260,7 +279,7 @@ async function main(): Promise<void> {
   }, { passive: false });
   document.querySelector('#zoom-in')!.addEventListener('click', () => zoom(1 / 1.15));
   document.querySelector('#zoom-out')!.addEventListener('click', () => zoom(1.15));
-  document.querySelector('#clear')!.addEventListener('click', () => { clearPaper(); render(); });
+  document.querySelector('#clear')!.addEventListener('click', () => { if (editingLocked) return; history?.begin(); history?.input({ kind: 'clear' }); clearPaper(); render(); });
   function resetView(): void {
     if (drag) return;
     yaw = pitch = 0;
@@ -269,7 +288,7 @@ async function main(): Promise<void> {
   }
   resetButton.addEventListener('click', resetView);
   canvas.addEventListener('keydown', (event) => {
-    if (drag) return;
+    if (editingLocked || drag) return;
     switch (event.key) {
       case 'ArrowLeft': yaw -= 0.1; break;
       case 'ArrowRight': yaw += 0.1; break;
@@ -302,6 +321,7 @@ async function main(): Promise<void> {
       simulation.setParams({ [input.dataset.param as keyof InkParams]: Number(input.value) });
       input.nextElementSibling!.textContent = Number(input.value).toString();
       brushPresets.sync();
+      render();
     });
   }
   syncSliders();
@@ -320,10 +340,16 @@ async function main(): Promise<void> {
   paperSelect.addEventListener('change', async () => {
     const name = paperSelect.value;
     paperSelect.disabled = true;
+    editingLocked = true;
+    history?.setBusy(true);
     status.textContent = `Loading ${name}…`;
     try {
-      paper = await loadPaper(device, name);
-      simulation.setFiberMap(paper.fiber);
+      const nextPaper = await loadPaper(device, name);
+      history?.setBusy(false);
+      history?.begin();
+      paper = nextPaper;
+      paperModel = 'mapped-v2';
+      simulation.setFiberMap(contactFiber());
       bindGroups = makeBindGroups();
       render();
       showReady();
@@ -332,15 +358,103 @@ async function main(): Promise<void> {
       showError(error);
     } finally {
       paperSelect.disabled = false;
+      editingLocked = false;
+      history?.setBusy(false);
     }
   });
   showReady();
   // BRISTLE: toggle wiring; the status line names the active brush.
   const setBristles = (on: boolean) => { useBristles = on; showReady(); };
   installBristleUI(bristles, setBristles);
+  const settingsElement = document.querySelector<HTMLElement>('.settings')!;
+  const captureSettings = (): Settings => ({ ink: { ...simulation.params }, bristle: { ...bristles.params },
+    color: inkColor, useBristles, paper: paper.name, paperModel,
+    style: document.querySelector<HTMLSelectElement>('#brush-style')!.value, view: [yaw, pitch, distance] });
+  let restoredStyle = captureSettings().style;
+  async function applySettings(s: Settings) {
+    const next = await loadPaper(device, s.paper);
+    // Sessions recorded before drips existed replay without them.
+    const recorded: Partial<InkParams> = s.ink;
+    simulation.setParams({ drip: 0, dripThreshold: DEFAULT_PARAMS.dripThreshold, ...recorded });
+    bristles.setParams(s.bristle); picker.setHex(s.color);
+    useBristles = s.useBristles; restoredStyle = s.style;
+    if (paper !== next) { paper = next; bindGroups = makeBindGroups(); }
+    paperModel = s.paperModel;
+    simulation.setFiberMap(contactFiber());
+    [yaw, pitch, distance] = s.view;
+  }
+  function syncHistoryUI() {
+    syncSliders(); brushPresets.sync(restoredStyle); paperSelect.value = paper.name;
+    document.querySelector<HTMLInputElement>('#bristle-toggle')!.checked = useBristles;
+    for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[data-bristle]'))) {
+      input.value = String(bristles.params[input.dataset.bristle as keyof typeof bristles.params]);
+      input.nextElementSibling!.textContent = input.value;
+    }
+    accumulator = 0; lastTime = performance.now(); showReady();
+  }
+  function applyInput(input: Input) {
+    if (input.kind === 'clear') clearPaper();
+    else if (input.kind === 'begin') bristles.beginStroke();
+    else if (input.kind === 'stroke') {
+      const a = input.args;
+      (useBristles ? bristles : simulation).stroke(a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
+  }
+  history = new SessionHistory({
+    settings: captureSettings,
+    reset: async s => {
+      applyingHistory = true;
+      try { await applySettings(s); clearPaper(); simulation.current = 0; render(); }
+      finally { applyingHistory = false; }
+    },
+    apply: async frame => {
+      applyingHistory = true;
+      try {
+        if (frame.settings) await applySettings(frame.settings);
+        frame.inputs.forEach(applyInput); render(frame.steps);
+      } finally { applyingHistory = false; }
+    },
+    settled: () => device.queue.onSubmittedWorkDone(),
+    sync: syncHistoryUI,
+    prepare: async settings => {
+      await Promise.all([...new Set(settings.map(s => s.paper))].map(name => loadPaper(device, name)));
+    },
+    lock: locked => {
+      if (locked && drag) {
+        const id = drag.id; drag = undefined; canvas.style.cursor = 'crosshair';
+        if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+      }
+      editingLocked = locked; settingsElement.inert = locked;
+      for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('.controls button'))) button.disabled = locked;
+      accumulator = 0; lastTime = performance.now();
+    },
+  }, GRID_SIZE, PAPER_NAMES, BRUSH_PRESETS.map(p => p.id));
+  history.mount();
+  // Capture before existing control handlers mutate settings; render afterwards.
+  // A slider drag is one action, while each keyboard adjustment is an action.
+  let settingsGesture = false, gestureStarted = false;
+  settingsElement.addEventListener('pointerdown', event => {
+    const target = event.target as HTMLElement;
+    if (target.closest('#paper')) return;
+    settingsGesture = true; gestureStarted = false;
+    if (target.closest('#color-field')) { history!.begin(); gestureStarted = true; queueMicrotask(() => render()); }
+  }, true);
+  window.addEventListener('pointerup', () => { settingsGesture = false; gestureStarted = false; });
+  window.addEventListener('pointercancel', () => { settingsGesture = false; gestureStarted = false; });
+  for (const name of ['input', 'change', 'click', 'keydown']) settingsElement.addEventListener(name, event => {
+    const target = event.target as HTMLInputElement;
+    if (target.closest('#paper') || editingLocked) return;
+    const selectOrCheck = target.tagName === 'SELECT' || target.type === 'checkbox';
+    const relevant = name === 'input' && !selectOrCheck || name === 'change' && selectOrCheck
+      || name === 'click' && !!target.closest('button')
+      || name === 'keydown' && target.id === 'color-field' && (event as KeyboardEvent).key.startsWith('Arrow');
+    if (!relevant) return;
+    if (!settingsGesture || !gestureStarted) { history!.begin(); gestureStarted = true; }
+    queueMicrotask(() => render());
+  }, true);
   function animate(now: number) {
     const elapsed = now-lastTime; lastTime = now;
-    if (!paused && !document.hidden) {
+    if (!paused && !document.hidden && !editingLocked && (!history || history.live) && !history?.locked) {
       frameTimes.push(elapsed); if (frameTimes.length > 3600) frameTimes.shift();
       accumulator += Math.min(elapsed/1000, 0.1);
       const steps = Math.min(6, Math.floor(accumulator*60));
@@ -375,6 +489,18 @@ async function main(): Promise<void> {
           }
           return { gpu, wall, canvas: [canvas.width, canvas.height] };
         } finally { query.destroy(); resolve.destroy(); read.destroy(); }
+      },
+      history,
+      paper: () => ({ name: paper.name, model: paperModel, albedoFormat: paper.albedo.format,
+        normalFormat: paper.normal.format, albedoMips: paper.albedo.mipLevelCount, normalMips: paper.normal.mipLevelCount,
+        fiber: contactFiber() ? Array.from(contactFiber()!) : null }),
+      stateHash: async () => {
+        const read = device.createBuffer({ size: STATE_BUFFER_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(simulation.buffers[simulation.current], 0, read, 0, STATE_BUFFER_BYTES);
+        device.queue.submit([encoder.finish()]); await read.mapAsync(GPUMapMode.READ);
+        const hash = await crypto.subtle.digest('SHA-256', read.getMappedRange());
+        read.unmap(); read.destroy(); return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
       },
       benchmark: () => simulation.benchmark(),
       configuration: { grid: [GRID_SIZE, GRID_SIZE, DEPTH_LAYERS], stateMiB: 2 * STATE_BUFFER_BYTES / 1024 ** 2 },

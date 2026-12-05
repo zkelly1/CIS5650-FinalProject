@@ -1,7 +1,7 @@
 import type { InkParams } from './ink-simulation';
 
-// Thickness belongs to the current sheet: changing brushes must never erase it.
-export type BrushSettings = Omit<InkParams, 'thickness'>;
+// Thickness and drips belong to the current sheet: changing brushes must never change them.
+export type BrushSettings = Omit<InkParams, 'thickness' | 'drip' | 'dripThreshold'>;
 export const BRUSH_PRESETS: { id: string; name: string; description: string; params: BrushSettings }[] = [
   { id: 'round-brush', name: 'Round Brush', description: 'A balanced brush for everyday ink strokes.',
     params: { diffusion: .18, absorption: .65, settling: 1.1, waterLoad: 5, radius: 8, roughness: 0, dryness: 0 } },
@@ -20,7 +20,8 @@ export function initBrushPresets(apply: (params: BrushSettings) => void) {
   const description = document.querySelector<HTMLElement>('#brush-description')!;
   let selected = BRUSH_PRESETS[0];
   for (const preset of BRUSH_PRESETS) select.add(new Option(preset.name, preset.id));
-  function sync() {
+  function sync(id?: string) {
+    if (id) { selected = BRUSH_PRESETS.find(p => p.id === id) ?? selected; select.value = selected.id; }
     description.textContent = selected.description;
   }
   function restore() { apply({ ...selected.params }); sync(); }

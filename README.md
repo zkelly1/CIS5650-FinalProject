@@ -59,6 +59,26 @@ This is a simple local transport model with procedural paper fibers, not a full 
 
 ## Validation and examples
 
+### Paper texture mapping
+
+Textured presets use matching `DIFFUSE`, `NORM`, and `DISP` assets. Rough cardboard's color image is explicitly named `paper-2-DIFFUSE.png`. Origami's displacement map is reconstructed from the slopes encoded in its normal map, using least-squares gradient integration with free boundaries. It is an artistic contact-height approximation, not a measured physical fold depth. Rebuild it with `python tests/reconstruct-origami-height.py` (NumPy, SciPy, and Pillow).
+
+Color textures use sRGB GPU formats with linear-light filtering; normal maps remain linear data. Both have complete mip chains, with trilinear and anisotropic sampling. Normals rotate into scene space for lighting, and the reverse face uses the opposite outward normal, consistent with inverted dry-brush contact. Diffuse photographs can still contain baked-in shading; the normal-map lighting does not remove that shading.
+
+Run `node tests/validate-paper-textures.mjs` with Vite on port 5181. It checks preset assets, GPU mip filtering, front/back dry-brush contact, device-specific texture caching, and origami session replay. Newly recorded sessions identify the corrected paper model. Older session files retain procedural origami contact for reproducible simulation; changing the paper switches subsequent drawing to the corrected model.
+
+### Drawing history, session files, and playback
+
+The history toolbar records complete pointer strokes, material edits, clear-paper actions, and the simulation steps between them. **Undo** restores the state just before the previous action, including spreading and drying; **Redo** restores the next recorded state. Ctrl/Cmd+Z undoes, and Ctrl/Cmd+Shift+Z or Ctrl+Y redoes (text fields retain their normal editing shortcuts). A slider drag is one action. Changing thickness still clears the sheet, but that change can now be undone.
+
+Restored states stay paused. Drawing or editing a material resumes simulation from that position and discards the future history. Camera navigation does not create undo actions. **Play** replays the retained session, with pause, 0.25x–4x speed controls, and a timeline for seeking. Playback at the end restarts from the beginning; finishing playback leaves the final state paused. Times show recorded simulation time, excluding time spent with the tab hidden or inspecting history. Playback speed is limited by the GPU's ability to execute the recorded work.
+
+**Export session** downloads `calligraphy.ink.gz`. **Import session** replaces the current session and restores its saved position, ready to continue drawing. Export before importing if you want to keep the current session. Files include the redo tail when exported from an undone position. Import validates format, grid size, settings, and paper names before replacing the drawing, and rejects files larger than 64 MiB compressed or expanded. Paper textures are referenced by their bundled preset names, not embedded.
+
+Format v1 is gzip-compressed JSON containing the initial settings, ordered frame records (stroke samples, brush resets, clears, settings changes, and fixed simulation-step counts), action boundaries, and the current cursor. It preserves GPU submission boundaries for bristle deposition. Procedural paper uses a fixed seed. These records reconstruct states without storing a 96 MiB GPU buffer per frame; backward seeks currently replay from the beginning and can take time on long sessions. Reproduction assumes the same simulation version and grid; floating-point results can vary across GPU implementations.
+
+With Vite on port 5181, run `node tests/validate-history.mjs`. It compares full GPU-buffer hashes for undo/redo, seeking, fresh-page export/import, bristle drawing, and clear recovery, and checks branching, preserved redo history, invalid files, playback, and responsive controls.
+
 ```sh
 # Terminal 1
 pnpm dev --port 5174
@@ -147,3 +167,31 @@ The eight layers are a coarse approximation. Amounts are in arbitrary units; no 
 Run Vite on port 5181, then `node tests/capture-seepage.mjs` and `python tests/make-seepage-gif.py`. The capture uses identical colored waves and material controls at 0.06, 0.15 and 0.60 mm, advances each by four simulated seconds, then freezes time for a 360-degree inspection. Labels annotate the recording; all ink and paper are rendered by the app. The script checks pigment/optical conservation, nonnegative finite states, blank backs before transport, thickness ordering, rear-face deposition and clearing on thickness changes. Results are in `performance/seepage-results.json`. Earlier milestone benchmarks and GIFs remain historical baselines; they do not describe this larger simulation.
 
 ![Paper thickness experiments](media/paper-seepage-demo.gif)
+
+## Drips on a vertical sheet
+
+The sheet hangs vertically. With **Drip speed** above 0, wet surface ink runs down the page; 0 (the default) turns drips off and leaves the simulation bit-identical to the version without them. **Drip threshold** is how much surface water the paper holds before it runs, so light strokes stay put while a loaded brush held in place or a wet wash drips. Down is the bottom edge of the sheet on both faces; rotating the view does not change it. Both settings belong to the sheet: brush presets keep them, and they are recorded in sessions. Sessions saved before drips existed replay without them.
+
+Try **Flowing Ink** with Drip speed 0.8 and Drip threshold 3.5, then hold the brush still for a moment.
+
+### Model
+
+Drips act only on the two surface layers, alongside the existing spreading, seepage, drying and settling:
+
+1. **Only excess water runs.** A cell holds `threshold * (0.5 + height)` of surface water; water above that is excess. Valleys of the paper hold less than peaks.
+2. **Running water flows down and downhill.** Excess moves to the cell below, and to the left or right neighbor when that neighbor's surface is lower. The paper's height map, box-blurred over 8 cells so fine grain does not scatter the flow, steers runs around peaks.
+3. **Deeper water runs faster.** The transfer grows with how far the water exceeds the threshold, so wetter spots outrun their surroundings and the edge of a wet stroke breaks into separate runs.
+4. **Running paths keep running.** Each cell remembers recent runoff in its previously unused fourth state value, which fades at a rate of 0.7 per second. A path that is running holds only 10% of its normal capacity, so a drip leaves a wet trail and travels on.
+
+Each transfer is computed from the upstream (donor) cell alone, so the two cells sharing an edge compute the same amount and water, pigment and optical mass are conserved, as in the existing flux. Pigment and color move with the donor's concentration. The bottom edge keeps zero outward flux, so water that reaches it collects there.
+
+Running water can leave a cell faster than diffusion, so the substep count now includes the largest possible runoff (2.5 × Drip speed). At Drip speed 0.8 and default thickness, each update runs 4 substeps instead of 2, about twice the simulation time; with drips off the count is unchanged.
+
+This is a heuristic surface-runoff model, not a thin-film or Navier–Stokes solver: there is no velocity or momentum, surface tension or bead formation, and the constants are tuned by eye rather than measured. The ideas follow two references:
+
+- [Kaneda, Kagawa and Yamashita (1993), Animation of Water Droplets on a Glass Plate](https://home.hiroshima-u.ac.jp/kin/publications/CA93/wdroplet.html): water runs only above a static critical weight and stops below a lower dynamic one, leaving water behind. Our threshold and running-path memory follow this idea on absorbent paper instead of glass.
+- [Curtis et al. (1997), Computer-Generated Watercolor](https://grail.cs.washington.edu/projects/watercolor/): the paper's slope steers surface flow. We use the smoothed height map as that slope.
+
+### Check
+
+With Vite on port 5181, run `node tests/validate-drip.mjs`. It checks that ink stays put with drips off, runs down the page when on, stays put below the threshold, runs down on the back face too, conserves pigment with finite, nonnegative state, survives brush preset changes, and that sessions record the setting while older sessions replay without drips.
