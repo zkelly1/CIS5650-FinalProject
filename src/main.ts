@@ -187,7 +187,7 @@ async function main(): Promise<void> {
 
   // 6. Drawing and navigation are separate gestures. Ray picking uses exactly
   // the same camera and rotation as the vertex shader, including the back face.
-  let drag: { id: number; x: number; y: number; rotate: boolean; drawing?: boolean; previous?: Point } | undefined;
+  let drag: { id: number; x: number; y: number; rotate: boolean; drawing?: boolean; previous?: Point; time: number } | undefined;
   function hit(event: PointerEvent): Point | undefined {
     const rect = canvas.getBoundingClientRect();
     return paperPoint(
@@ -196,15 +196,14 @@ async function main(): Promise<void> {
       canvas.width / canvas.height, yaw, pitch, distance, simulation.params.thickness * 0.1,
     );
   }
-  let sampleTime = 0;
-  function drawPoint(point: Point, previous?: Point, time = performance.now()): void {
+  // Deposits one stroke segment that took `seconds`; a segment without a previous point is a 1/60 s dab.
+  function drawPoint(point: Point, previous: Point | undefined, seconds: number): void {
     if (previous?.layer !== point.layer) previous = undefined;
     // BRISTLE: stylus hook, later: bristles.setPressure(event.pressure) (same [0,1] scale as the slider).
     const args = [point.x, point.y, previous?.x ?? point.x, previous?.y ?? point.y,
-      Math.min(.1, Math.max(0, previous ? (time-sampleTime)/1000 : 1/60)), point.layer];
+      Math.min(.1, Math.max(0, previous ? seconds : 1/60)), point.layer];
     history?.input({ kind: 'stroke', args });
     (useBristles ? bristles : simulation).stroke(args[0], args[1], args[2], args[3], args[4], args[5]);
-    sampleTime = time;
   }
   canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas.addEventListener('pointerdown', (event) => {
@@ -214,7 +213,7 @@ async function main(): Promise<void> {
     canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     const rotate = event.button === 2 || event.shiftKey;
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, rotate };
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, rotate, time: event.timeStamp };
     canvas.style.cursor = rotate ? 'grabbing' : 'crosshair';
     if (!rotate) {
       drag.previous = hit(event);
@@ -224,7 +223,7 @@ async function main(): Promise<void> {
         history?.input({ kind: 'begin' });
         accumulator = 0;
         bristles.beginStroke(drag.previous.x, drag.previous.y); // BRISTLE:
-        drawPoint(drag.previous, undefined, event.timeStamp);
+        drawPoint(drag.previous, undefined, 1/60);
 
       }
       render();
@@ -245,7 +244,8 @@ async function main(): Promise<void> {
         if (point) {
           if (!drag.drawing) { history?.begin(); drag.drawing = true; }
           if (!drag.previous) { history?.input({ kind: 'begin' }); bristles.beginStroke(); }
-          drawPoint(point, drag.previous, sample.timeStamp);
+          drawPoint(point, drag.previous, (sample.timeStamp - drag.time) / 1000);
+          drag.time = sample.timeStamp;
 
         }
         // Leaving the sheet breaks the stroke, avoiding a bridge on reentry.
