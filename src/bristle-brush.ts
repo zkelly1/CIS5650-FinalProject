@@ -4,6 +4,7 @@ import updateCode from './bristle-update.wgsl?raw';
 import depositCode from './bristle-deposit.wgsl?raw';
 import resolveCode from './bristle-resolve.wgsl?raw';
 import type { InkSimulation } from './ink-simulation';
+import type { PassTimer } from './gpu-profiler';
 import { DEPTH_LAYERS, GRID_SIZE, shaderSource } from './gpu-grid';
 
 export interface BristleParams {
@@ -132,12 +133,13 @@ export class BristleBrush {
   }
 
   /** Records all pending bristle work, then resolves the ink into `cells` (one compute pass). */
-  encode(encoder: GPUCommandEncoder, cells: GPUBuffer = this.sim.buffers[this.sim.current]) {
+  encode(encoder: GPUCommandEncoder, cells: GPUBuffer = this.sim.buffers[this.sim.current], timer?: PassTimer) {
     if (!this.pending.length) return;
     const groups = Math.ceil(this.params.bristleCount / 64);
     let box = [Infinity, Infinity, -Infinity, -Infinity];
     let ink = this.pending[0].ink, resolves = 0;
-    const pass = encoder.beginComputePass({ label: 'Bristle brush' });
+    const ts = timer?.compute('bristle');
+    const pass = encoder.beginComputePass(ts ? { label: 'Bristle brush', timestampWrites: ts } : { label: 'Bristle brush' });
     // Moves the ink accumulated so far into `cells` with the settings in `ink`, then starts a new box.
     const flush = () => {
       const ox = Math.floor(Math.max(0, box[0])), oy = Math.floor(Math.max(0, box[1]));

@@ -1,4 +1,5 @@
-import { shaderSource, GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES } from './gpu-grid';
+import { shaderSource, GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES, TILE_COUNT, DENSE } from './gpu-grid';
+import { GpuFrameProfiler } from './gpu-profiler';
 import { initColorPicker } from './color-picker';
 import { SessionHistory, type Settings, type Input } from './session-history';
 import { BRUSH_PRESETS, initBrushPresets } from './brush-presets';
@@ -140,7 +141,7 @@ async function main(): Promise<void> {
 
   // 5. Input renders immediately; animation advances a fixed 60 Hz simulation.
   // Pipelines and buffers persist; the canvas texture is acquired each draw.
-  function render(steps = 0, frameQuery?: GPUQuerySet, resolveBuffer?: GPUBuffer, readBuffer?: GPUBuffer): void {
+  function render(steps = 0, frameQuery?: GPUQuerySet, resolveBuffer?: GPUBuffer, readBuffer?: GPUBuffer, profiler?: GpuFrameProfiler): void {
     if (stoppedRendering || !context || !depthTexture) return;
     device.queue.writeBuffer(viewBuffer, 0, new Float32Array([
       canvas.width / canvas.height, yaw, pitch, distance, simulation.params.thickness * 0.1, paper.relief, showTiles ? 1 : 0, 0,
@@ -150,10 +151,12 @@ async function main(): Promise<void> {
     if (frameQuery) {
       encoder.beginComputePass({ timestampWrites: { querySet: frameQuery, beginningOfPassWriteIndex: 0 } }).end();
     }
-    bristles.encode(encoder, simulation.buffers[simulation.current]);
-    simulation.encode(encoder, steps);
+    bristles.encode(encoder, simulation.buffers[simulation.current], profiler);
+    simulation.encode(encoder, steps, undefined, profiler);
+    const renderTs = profiler?.render('render') ?? (frameQuery ? { querySet: frameQuery, endOfPassWriteIndex: 1 } : undefined);
     const pass = encoder.beginRenderPass({
-      ...(frameQuery ? { timestampWrites: { querySet: frameQuery, endOfPassWriteIndex: 1 } } : {}),
+      label: 'Paper render',
+      ...(renderTs ? { timestampWrites: renderTs } : {}),
       depthStencilAttachment: { view: depthTexture.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
       colorAttachments: [{
         view: context.getCurrentTexture().createView(),
@@ -166,7 +169,9 @@ async function main(): Promise<void> {
     pass.setBindGroup(0, bindGroups[simulation.current]);
     pass.draw(36); // Six closed faces, two triangles per face.
     pass.end();
-    if (frameQuery && resolveBuffer && readBuffer) {
+    if (profiler) {
+      profiler.resolve(encoder, simulation.tileArgs);
+    } else if (frameQuery && resolveBuffer && readBuffer) {
       encoder.resolveQuerySet(frameQuery, 0, 2, resolveBuffer, 0);
       encoder.copyBufferToBuffer(resolveBuffer, 0, readBuffer, 0, 16);
     }
@@ -474,7 +479,27 @@ async function main(): Promise<void> {
   requestAnimationFrame(animate);
   // Explicit test mode: deterministic stepping and readback for validation/captures.
   if (new URLSearchParams(location.search).has('test')) {
+    let stageProfiler: GpuFrameProfiler | undefined;
     (window as any).inkTest = {
+      profileFrame: async (steps = 1) => {
+        paused = true;
+        stageProfiler ??= new GpuFrameProfiler(device);
+        stageProfiler.begin();
+        const start = performance.now();
+        render(steps, undefined, undefined, undefined, stageProfiler);
+        const cpuEncodeMs = performance.now() - start;
+        await device.queue.onSubmittedWorkDone();
+        const wallMs = performance.now() - start;
+        const gpu = await stageProfiler.read();
+        return {
+          cpuEncodeMs,
+          wallMs,
+          ...gpu,
+          tileCount: TILE_COUNT,
+          substeps: simulation.substeps(),
+          canvas: [canvas.width, canvas.height],
+        };
+      },
       benchmarkFrame: async () => {
         if (!device.features.has('timestamp-query')) throw new Error('GPU timestamps unavailable');
         paused = true;
@@ -520,7 +545,7 @@ async function main(): Promise<void> {
         const count = new Uint32Array(read.getMappedRange())[0]; read.unmap(); read.destroy(); return count;
       },
       benchmark: () => simulation.benchmark(),
-      configuration: { grid: [GRID_SIZE, GRID_SIZE, DEPTH_LAYERS], stateMiB: 2 * STATE_BUFFER_BYTES / 1024 ** 2 },
+      configuration: { grid: [GRID_SIZE, GRID_SIZE, DEPTH_LAYERS], stateMiB: 2 * STATE_BUFFER_BYTES / 1024 ** 2, tileCount: TILE_COUNT, dense: DENSE },
       hardware: adapter.info, pause: () => { paused = true; },
       clear: () => { clearPaper(); render(); },
       stroke: (...args: Parameters<InkSimulation['stroke']>) => simulation.stroke(...args),

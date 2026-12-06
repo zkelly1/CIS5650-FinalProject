@@ -1,4 +1,5 @@
 import { GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES, TILE_COUNT, shaderSource } from './gpu-grid';
+import type { PassTimer } from './gpu-profiler';
 import { absorptionFromHex } from './ink-color';
 import depositCode from './deposit.wgsl?raw';
 import simulateCode from './simulate.wgsl?raw';
@@ -145,7 +146,7 @@ export class InkSimulation {
   private verticalRate() { return 0.0012 / 60 / (this.params.thickness / DEPTH_LAYERS) ** 2; }
   // Four lateral neighbors each <= .24 plus two depth neighbors, plus drip runoff.
   // Keep the outgoing fraction below one for positivity and conservation.
-  private substeps() { return Math.max(1, Math.ceil((0.96 + 2 * this.verticalRate() + DRIP_OUTFLOW * this.params.drip) / 0.95)); }
+  substeps() { return Math.max(1, Math.ceil((0.96 + 2 * this.verticalRate() + DRIP_OUTFLOW * this.params.drip) / 0.95)); }
   async init() {
     const pipelines = [];
     for (const [code, entryPoint] of [[depositCode, 'deposit'], [simulateCode, 'simulate'], [compactCode, 'compact']]) {
@@ -173,12 +174,13 @@ export class InkSimulation {
   stroke(x: number, y: number, px = x, py = y, seconds = 1/60, layer = 0) {
     this.pending.push([px*GRID_SIZE, py*GRID_SIZE, x*GRID_SIZE, y*GRID_SIZE, Math.min(0.1, Math.max(0, seconds))*60, this.params.radius, this.params.waterLoad, Math.max(0, Math.min(DEPTH_LAYERS-1, Math.round(layer))), ...this.absorption, this.params.dryness]);
   }
-  encode(encoder: GPUCommandEncoder, steps: number, querySet?: GPUQuerySet) {
+  encode(encoder: GPUCommandEncoder, steps: number, querySet?: GPUQuerySet, timer?: PassTimer) {
     for (let i = 0; i < this.pending.length; i++) {
       const data = this.pending[i];
       const buffer = this.uniforms[i] ??= this.device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.device.queue.writeBuffer(buffer, 0, new Float32Array(data));
-      const pass = encoder.beginComputePass();
+      const ts = timer?.compute('deposit');
+      const pass = encoder.beginComputePass(ts ? { label: 'Round deposit', timestampWrites: ts } : { label: 'Round deposit' });
       pass.setPipeline(this.deposit);
       pass.setBindGroup(0, this.device.createBindGroup({ layout: this.deposit.getBindGroupLayout(0), entries: [
         { binding: 0, resource: { buffer: this.buffers[this.current] } }, { binding: 1, resource: { buffer } },
@@ -193,10 +195,12 @@ export class InkSimulation {
     const count = steps * this.substeps();
     for (let i = 0; i < count; i++) {
       // Rebuild the active list every substep: ink can cross a tile edge on any step.
-      const compact = encoder.beginComputePass(querySet && i === 0 ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } } : {});
+      const compactTs = timer?.compute('compact') ?? (querySet && i === 0 ? { querySet, beginningOfPassWriteIndex: 0 } : undefined);
+      const compact = encoder.beginComputePass(compactTs ? { label: 'Tile compact', timestampWrites: compactTs } : { label: 'Tile compact' });
       compact.setPipeline(this.compact); compact.setBindGroup(0, this.compactGroup);
       compact.dispatchWorkgroups(1); compact.end();
-      const pass = encoder.beginComputePass(querySet && i === count-1 ? { timestampWrites: { querySet, endOfPassWriteIndex: 1 } } : {});
+      const simTs = timer?.compute('simulate') ?? (querySet && i === count-1 ? { querySet, endOfPassWriteIndex: 1 } : undefined);
+      const pass = encoder.beginComputePass(simTs ? { label: 'Ink simulate', timestampWrites: simTs } : { label: 'Ink simulate' });
       pass.setPipeline(this.simulate); pass.setBindGroup(0, this.groups[this.current]);
       pass.dispatchWorkgroupsIndirect(this.tileArgs, 0); pass.end(); this.current = 1-this.current;
     }
