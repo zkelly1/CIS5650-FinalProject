@@ -269,7 +269,9 @@ async function main(): Promise<void> {
   }
   canvas.addEventListener('pointermove', movePointer);
   canvas.addEventListener('pointerup', (event) => {
-    movePointer(event);
+    // Lifting the brush in place adds no ink: a zero-length segment would stamp a
+    // dark dot at the end of every stroke. Motion since the last move is still drawn.
+    if (event.clientX !== drag?.x || event.clientY !== drag?.y) movePointer(event);
     if (drag?.id === event.pointerId) {
       drag = undefined;
       canvas.style.cursor = 'crosshair';
