@@ -14,6 +14,12 @@ const DRIP_DOWN_MAX = 1.5;   // per-edge weight limits; ink-simulation.ts budget
 const DRIP_SIDE_MAX = 0.5;   // DRIP_DOWN_MAX + 2 * DRIP_SIDE_MAX for stable substeps
 const DRIP_HOLD = 0.9;       // fraction of capacity a running path gives up
 const DRIP_MEMORY = 0.7;     // 1/s decay of the running-path memory
+const DRIP_MEMORY_THRESHOLD_FRAC = 0.1;
+const MAX_LATERAL_COEFF = 0.24;
+const NOMINAL_FPS = 60.0;
+const MIN_DONOR_WATER = 0.000001;
+const DRY_WATER_THRESHOLD = 0.00001;
+const DRY_WATER_FLOOR_LOSS = 0.000002;
 
 // Smoothed contact height of the face; the back's peaks are the front's valleys.
 fn surfaceHeight(xy: vec2u, z: u32) -> f32 {
@@ -64,15 +70,15 @@ fn simulate(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid
     let b = old[j];
     let kb = params.diffusion * (1.0 + params.roughness * (1.0 - 2.0 * fiber[u32(q.y)*N+u32(q.x)]));
     //both sides must see the same flux (conservation of mass)
-    let coeff = select(clamp(0.5 * (ka + kb), 0.0, 0.24), params.vertical, k >= 4) * params.scale;
+    let coeff = select(clamp(0.5 * (ka + kb), 0.0, MAX_LATERAL_COEFF), params.vertical, k >= 4) * params.scale;
     let flux = coeff * (a.state.x - b.state.x);
     water -= flux;
     // Carry pigment mass and its absorption with the exact same donor-cell flux.
     let donorWater = select(b.state.x, a.state.x, flux > 0);
     let donorMass = select(b.state.y, a.state.y, flux > 0);
     let donorOptical = select(b.mobile.rgb, a.mobile.rgb, flux > 0);
-    pigment -= flux * donorMass / max(donorWater, 0.000001);
-    optical -= flux * donorOptical / max(donorWater, 0.000001);
+    pigment -= flux * donorMass / max(donorWater, MIN_DONOR_WATER);
+    optical -= flux * donorOptical / max(donorWater, MIN_DONOR_WATER);
     // Drips run only within the two surface layers, never up the sheet. Kept separate from
     // diffusion so the simulation is bit-identical when drips are off.
     if (params.gravity > 0.0 && k < 4 && (id.z == 0u || id.z == LAYERS - 1u)) {
@@ -83,26 +89,26 @@ fn simulate(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid
       let arriving = select(runoff(b, hb, ha, k == 2), 0.0, k == 3);
       water -= leaving - arriving;
       arrived += arriving;
-      pigment -= leaving * a.state.y / max(a.state.x, 0.000001) - arriving * b.state.y / max(b.state.x, 0.000001);
-      optical -= leaving * a.mobile.rgb / max(a.state.x, 0.000001) - arriving * b.mobile.rgb / max(b.state.x, 0.000001);
+      pigment -= leaving * a.state.y / max(a.state.x, MIN_DONOR_WATER) - arriving * b.state.y / max(b.state.x, MIN_DONOR_WATER);
+      optical -= leaving * a.mobile.rgb / max(a.state.x, MIN_DONOR_WATER) - arriving * b.mobile.rgb / max(b.state.x, MIN_DONOR_WATER);
     }
   }
   
   //calculate absorption
   let absorb = params.absorption * (1.0 + params.roughness * (2.0 * fa - 1.0));
-  water = max(0.0, water * exp(-absorb * params.scale / 60.0) - 0.000002 * params.scale);
+  water = max(0.0, water * exp(-absorb * params.scale / NOMINAL_FPS) - DRY_WATER_FLOOR_LOSS * params.scale);
   pigment = max(0.0, pigment);
   optical = max(optical, vec3f(0));
-  let fraction = select(1.0 - exp(-params.settling * params.scale / 60.0), 1.0, water < 0.00001);
+  let fraction = select(1.0 - exp(-params.settling * params.scale / NOMINAL_FPS), 1.0, water < DRY_WATER_THRESHOLD);
   let fixedMass = pigment * fraction;
   let fixedOptical = optical * fraction;
   var out: Cell;
   var running = 0.0;
-  if (params.gravity > 0.0 && water >= 0.00001) {
+  if (params.gravity > 0.0 && water >= DRY_WATER_THRESHOLD) {
     // cell that receives a tenth of the threshold per substep counts as fully running.
-    running = clamp(a.state.w * exp(-DRIP_MEMORY * params.scale / 60.0) + arrived / max(0.1 * params.capacity, 0.0001), 0.0, 1.0);
+    running = clamp(a.state.w * exp(-DRIP_MEMORY * params.scale / NOMINAL_FPS) + arrived / max(DRIP_MEMORY_THRESHOLD_FRAC * params.capacity, 0.0001), 0.0, 1.0);
   }
-  out.state = vec4f(select(water, 0.0, water < 0.00001), pigment - fixedMass, a.state.z + fixedMass, running);
+  out.state = vec4f(select(water, 0.0, water < DRY_WATER_THRESHOLD), pigment - fixedMass, a.state.z + fixedMass, running);
   out.mobile = vec4f(optical - fixedOptical, 0);
   out.settled = vec4f(a.settled.rgb + fixedOptical, 0);
   next[i] = out;

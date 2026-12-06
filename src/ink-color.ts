@@ -6,17 +6,24 @@ export function parseHex(text: string): RGB | undefined {
   return [0,2,4].map(i => parseInt(match[1].slice(i,i+2),16)) as RGB;
 }
 export function toHex(rgb: RGB): string { return '#' + rgb.map(c => Math.round(c).toString(16).padStart(2,'0')).join(''); }
+const SRGB_LINEAR_CUTOFF = 0.04045;
+const SRGB_LINEAR_SLOPE = 12.92;
+const SRGB_OFFSET = 0.055;
+const SRGB_GAMMA = 2.4;
+const MIN_TRANSMISSION = 0.001;
+const BYTE_MAX = 255;
+
 // IEC sRGB transfer function (W3C CSS Color 4). Absorption uses linear light.
 export function linearChannel(byte: number): number {
-  const c = byte/255;
-  return c <= .04045 ? c/12.92 : ((c+.055)/1.055)**2.4;
+  const c = byte / BYTE_MAX;
+  return c <= SRGB_LINEAR_CUTOFF ? c / SRGB_LINEAR_SLOPE : ((c + SRGB_OFFSET) / (1 + SRGB_OFFSET)) ** SRGB_GAMMA;
 }
 // Beer-Lambert: optical depths add. Clamp zero transmission to keep GPU values finite.
 // RGB coefficients approximate transparent dyes; they are not measured pigment spectra.
 export function absorptionFromHex(hex: string): RGB {
   const rgb = parseHex(hex);
   if (!rgb) throw new Error('Expected a six-digit RGB hex color.');
-  return rgb.map(c => -Math.log(Math.max(.001,linearChannel(c)))) as RGB;
+  return rgb.map(c => -Math.log(Math.max(MIN_TRANSMISSION, linearChannel(c)))) as RGB;
 }
 export function hsvToRGB(h: number, s: number, v: number): RGB {
   const c=v*s, x=c*(1-Math.abs((h/60)%2-1)), m=v-c;

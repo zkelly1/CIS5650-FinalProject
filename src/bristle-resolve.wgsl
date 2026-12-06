@@ -21,6 +21,12 @@ fn wake(xy: vec2u) {
   if (l.y == TILE - 1u && t.y < TILES - 1u) { atomicStore(&flags[(t.y + 1u) * TILES + t.x], 1u); }
 }
 
+const DRY_CONTACT_OFFSET = 0.15;
+const DRY_CONTACT_HALF_WIDTH = 0.15;
+const PIGMENT_MASS_SCALE = 1.5;
+const DRY_STUCK_RATE = 2.0;
+const DRY_WATER_REDUCTION = 0.9;
+
 @compute @workgroup_size(8, 8)
 fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let xy = vec2u(frame.origin) + id.xy;
@@ -32,14 +38,14 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   // reaches the paper's peaks, and the back face sees the front's valleys as peaks.
   let front = fiber[k];
   let height = select(1.0 - front, front, frame.layer < 0.5);
-  let level = frame.dryness - 0.15;
-  let amount = f32(v) / FIXED * smoothstep(level - 0.15, level + 0.15, height);
+  let level = frame.dryness - DRY_CONTACT_OFFSET;
+  let amount = f32(v) / FIXED * smoothstep(level - DRY_CONTACT_HALF_WIDTH, level + DRY_CONTACT_HALF_WIDTH, height);
   if (amount <= 0.0) { return; }
   wake(xy);
   let i = u32(frame.layer) * N * N + k;
-  let mass = amount * 1.5;
-  let stuck = mass * min(1.0, frame.dryness * 2.0);
-  cells[i].state += vec4f(amount * frame.water * (1.0 - 0.9 * frame.dryness), mass - stuck, stuck, 0);
+  let mass = amount * PIGMENT_MASS_SCALE;
+  let stuck = mass * min(1.0, frame.dryness * DRY_STUCK_RATE);
+  cells[i].state += vec4f(amount * frame.water * (1.0 - DRY_WATER_REDUCTION * frame.dryness), mass - stuck, stuck, 0);
   cells[i].mobile += vec4f(frame.absorption * (mass - stuck), 0);
   cells[i].settled += vec4f(frame.absorption * stuck, 0);
 }

@@ -1,4 +1,4 @@
-import { GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES, TILE_COUNT, shaderSource } from './gpu-grid';
+import { GRID_SIZE, DEPTH_LAYERS, CELL_FLOATS, STATE_BUFFER_BYTES, TILE_COUNT, shaderSource } from './gpu-grid';
 import { absorptionFromHex } from './ink-color';
 import depositCode from './deposit.wgsl?raw';
 import simulateCode from './simulate.wgsl?raw';
@@ -18,7 +18,25 @@ export interface InkParams {
 }
 export const DEFAULT_PARAMS: InkParams = { diffusion: 0.18, absorption: 0.65, settling: 1.1, waterLoad: 5, radius: 8, roughness: 0, thickness: 0.15, dryness: 0, drip: 0, dripThreshold: 3.5 };
 // Largest total runoff weight a cell can send per step (down + left + right), see simulate.wgsl.
-const DRIP_OUTFLOW = 1.5 + 2 * 0.5;
+const DRIP_DOWN_MAX = 1.5;
+const DRIP_SIDE_MAX = 0.5;
+const DRIP_OUTFLOW = DRIP_DOWN_MAX + 2 * DRIP_SIDE_MAX;
+
+// Physical and numerical simulation constants.
+const NOMINAL_FPS = 60;
+const MAX_STROKE_DT_SEC = 0.1;
+const VERTICAL_DIFFUSIVITY_MM2_S = 0.0012;
+const MAX_LATERAL_OUTFLOW = 0.96; // 4 lateral neighbors * 0.24 max flux coeff
+const MAX_SUBSTEP_OUTFLOW = 0.95; // stability margin (< 1.0) for positivity and conservation
+const DEPOSIT_FEATHER_RATIO = 1.5;
+const DEPOSIT_WORKGROUP_SIZE = 8;
+const SIM_PARAM_BYTES = 32;
+const DEPOSIT_UNIFORM_BYTES = 48;
+const INDIRECT_ARGS_BYTES = 12;
+const TIMESTAMP_BUFFER_BYTES = 16;
+const BENCHMARK_WARMUP = 30;
+const BENCHMARK_SAMPLES = 120;
+const WET_CELL_THRESHOLD = 0.001;
 
 // define some fiber parameters
 //length of fiber strands in long direction (length)
@@ -115,12 +133,12 @@ export class InkSimulation {
   constructor(readonly device: GPUDevice) {
     this.buffers = [0, 1].map(() => device.createBuffer({ size: STATE_BUFFER_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }));
-    this.paramBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.paramBuffer = device.createBuffer({ size: SIM_PARAM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.fiberBuffer = device.createBuffer({ size: GRID_SIZE * GRID_SIZE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.reliefBuffer = device.createBuffer({ size: GRID_SIZE * GRID_SIZE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.tileFlags = device.createBuffer({ label: 'Tile flags', size: TILE_COUNT * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.tileList = device.createBuffer({ label: 'Active tiles', size: TILE_COUNT * 4, usage: GPUBufferUsage.STORAGE });
-    this.tileArgs = device.createBuffer({ label: 'Active tile dispatch', size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+    this.tileArgs = device.createBuffer({ label: 'Active tile dispatch', size: INDIRECT_ARGS_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.setFiberMap();
     this.setParams({});
   }
@@ -142,10 +160,10 @@ export class InkSimulation {
   }
   // Effective moisture diffusivity (mm^2/s), illustrative rather than calibrated.
   // The 1/dz^2 factor makes thicker paper take longer to penetrate.
-  private verticalRate() { return 0.0012 / 60 / (this.params.thickness / DEPTH_LAYERS) ** 2; }
+  private verticalRate() { return VERTICAL_DIFFUSIVITY_MM2_S / NOMINAL_FPS / (this.params.thickness / DEPTH_LAYERS) ** 2; }
   // Four lateral neighbors each <= .24 plus two depth neighbors, plus drip runoff.
   // Keep the outgoing fraction below one for positivity and conservation.
-  private substeps() { return Math.max(1, Math.ceil((0.96 + 2 * this.verticalRate() + DRIP_OUTFLOW * this.params.drip) / 0.95)); }
+  private substeps() { return Math.max(1, Math.ceil((MAX_LATERAL_OUTFLOW + 2 * this.verticalRate() + DRIP_OUTFLOW * this.params.drip) / MAX_SUBSTEP_OUTFLOW)); }
   async init() {
     const pipelines = [];
     for (const [code, entryPoint] of [[depositCode, 'deposit'], [simulateCode, 'simulate'], [compactCode, 'compact']]) {
@@ -170,13 +188,13 @@ export class InkSimulation {
       { binding: 6, resource: { buffer: this.tileFlags } },
     ] }));
   }
-  stroke(x: number, y: number, px = x, py = y, seconds = 1/60, layer = 0) {
-    this.pending.push([px*GRID_SIZE, py*GRID_SIZE, x*GRID_SIZE, y*GRID_SIZE, Math.min(0.1, Math.max(0, seconds))*60, this.params.radius, this.params.waterLoad, Math.max(0, Math.min(DEPTH_LAYERS-1, Math.round(layer))), ...this.absorption, this.params.dryness]);
+  stroke(x: number, y: number, px = x, py = y, seconds = 1 / NOMINAL_FPS, layer = 0) {
+    this.pending.push([px * GRID_SIZE, py * GRID_SIZE, x * GRID_SIZE, y * GRID_SIZE, Math.min(MAX_STROKE_DT_SEC, Math.max(0, seconds)) * NOMINAL_FPS, this.params.radius, this.params.waterLoad, Math.max(0, Math.min(DEPTH_LAYERS - 1, Math.round(layer))), ...this.absorption, this.params.dryness]);
   }
   encode(encoder: GPUCommandEncoder, steps: number, querySet?: GPUQuerySet) {
     for (let i = 0; i < this.pending.length; i++) {
       const data = this.pending[i];
-      const buffer = this.uniforms[i] ??= this.device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const buffer = this.uniforms[i] ??= this.device.createBuffer({ size: DEPOSIT_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.device.queue.writeBuffer(buffer, 0, new Float32Array(data));
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.deposit);
@@ -185,8 +203,8 @@ export class InkSimulation {
         { binding: 2, resource: { buffer: this.fiberBuffer } },
         { binding: 3, resource: { buffer: this.tileFlags } },
       ] }));
-      const span = 2 * (data[5] * 1.5 + 1) + 1; // matches the shader's margin around the segment
-      pass.dispatchWorkgroups(Math.ceil((Math.abs(data[2]-data[0])+span)/8), Math.ceil((Math.abs(data[3]-data[1])+span)/8));
+      const span = 2 * (data[5] * DEPOSIT_FEATHER_RATIO + 1) + 1; // matches the shader's margin around the segment
+      pass.dispatchWorkgroups(Math.ceil((Math.abs(data[2] - data[0]) + span) / DEPOSIT_WORKGROUP_SIZE), Math.ceil((Math.abs(data[3] - data[1]) + span) / DEPOSIT_WORKGROUP_SIZE));
       pass.end();
     }
     this.pending = [];
@@ -210,50 +228,52 @@ export class InkSimulation {
   async benchmark() {
     const timed = this.device.features.has('timestamp-query');
     const query = timed ? this.device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined;
-    const resolve = timed ? this.device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined;
-    const read = timed ? this.device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) : undefined;
+    const resolve = timed ? this.device.createBuffer({ size: TIMESTAMP_BUFFER_BYTES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined;
+    const read = timed ? this.device.createBuffer({ size: TIMESTAMP_BUFFER_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) : undefined;
     const gpu: number[] = [], wall: number[] = [];
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < BENCHMARK_WARMUP + BENCHMARK_SAMPLES; i++) {
       const start = performance.now();
       const encoder = this.device.createCommandEncoder(); this.encode(encoder, 1, query);
-      if (query && resolve && read) { encoder.resolveQuerySet(query, 0, 2, resolve, 0); encoder.copyBufferToBuffer(resolve, 0, read, 0, 16); }
+      if (query && resolve && read) { encoder.resolveQuerySet(query, 0, 2, resolve, 0); encoder.copyBufferToBuffer(resolve, 0, read, 0, TIMESTAMP_BUFFER_BYTES); }
       this.device.queue.submit([encoder.finish()]);
       await this.device.queue.onSubmittedWorkDone();
       const elapsed = performance.now()-start;
       if (read) {
         await read.mapAsync(GPUMapMode.READ);
         const stamps = new BigUint64Array(read.getMappedRange());
-        if (i >= 30) gpu.push(Number(stamps[1]-stamps[0])/1e6);
+        if (i >= BENCHMARK_WARMUP) gpu.push(Number(stamps[1]-stamps[0])/1e6);
         read.unmap();
       }
-      if (i >= 30) wall.push(elapsed);
+      if (i >= BENCHMARK_WARMUP) wall.push(elapsed);
     }
     query?.destroy(); resolve?.destroy(); read?.destroy();
     return { gpu, wall };
   }
   async read(sample?: { x: number; y: number; layer?: number }) {
-    const buffer = this.device.createBuffer({ size: GRID_SIZE*GRID_SIZE*DEPTH_LAYERS*48, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const buffer = this.device.createBuffer({ size: STATE_BUFFER_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const encoder = this.device.createCommandEncoder();
     encoder.copyBufferToBuffer(this.buffers[this.current], 0, buffer, 0, buffer.size);
     this.device.queue.submit([encoder.finish()]);
     await buffer.mapAsync(GPUMapMode.READ);
     const data = new Float32Array(buffer.getMappedRange().slice(0)); buffer.unmap(); buffer.destroy();
     if (sample) {
-      const i = (Math.max(0, Math.min(GRID_SIZE-1, Math.floor(sample.y*GRID_SIZE)))*GRID_SIZE + Math.max(0, Math.min(GRID_SIZE-1, Math.floor(sample.x*GRID_SIZE))) + Math.max(0, Math.min(DEPTH_LAYERS-1, sample.layer ?? 0))*GRID_SIZE*GRID_SIZE)*12;
-      return { state: Array.from(data.slice(i,i+4)), mobileAbsorption: Array.from(data.slice(i+4,i+7)), settledAbsorption: Array.from(data.slice(i+8,i+11)) };
+      const i = (Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(sample.y * GRID_SIZE))) * GRID_SIZE + Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(sample.x * GRID_SIZE))) + Math.max(0, Math.min(DEPTH_LAYERS - 1, sample.layer ?? 0)) * GRID_SIZE * GRID_SIZE) * CELL_FLOATS;
+      return { state: Array.from(data.slice(i, i + 4)), mobileAbsorption: Array.from(data.slice(i + 4, i + 7)), settledAbsorption: Array.from(data.slice(i + 8, i + 11)) };
     }
-    const opticalMass = [0,0,0];
-    const layers = Array.from({length: DEPTH_LAYERS}, () => ({water: 0, pigment: 0, centerY: 0}));
+    const opticalMass = [0, 0, 0];
+    const layers = Array.from({ length: DEPTH_LAYERS }, () => ({ water: 0, pigment: 0, centerY: 0 }));
     let water = 0, pigment = 0, mobile = 0, wet = 0, invalid = 0;
-    for (let i = 0; i < data.length; i += 12) {
-      layers[Math.floor(i / (GRID_SIZE*GRID_SIZE*12))].water += data[i];
-      layers[Math.floor(i / (GRID_SIZE*GRID_SIZE*12))].pigment += data[i+1]+data[i+2];
+    const layerStride = GRID_SIZE * GRID_SIZE * CELL_FLOATS;
+    const rowStride = GRID_SIZE * CELL_FLOATS;
+    for (let i = 0; i < data.length; i += CELL_FLOATS) {
+      layers[Math.floor(i / layerStride)].water += data[i];
+      layers[Math.floor(i / layerStride)].pigment += data[i + 1] + data[i + 2];
       // Pigment-weighted row (summed here, divided below) to track where ink runs.
-      layers[Math.floor(i / (GRID_SIZE*GRID_SIZE*12))].centerY += (data[i+1]+data[i+2]) * (Math.floor(i / (GRID_SIZE*12)) % GRID_SIZE + 0.5) / GRID_SIZE;
-      water += data[i]; mobile += data[i+1]; pigment += data[i+1]+data[i+2];
-      if (data[i] > 0.001) wet++;
-      for(let c=0;c<3;c++) opticalMass[c] += data[i+4+c]+data[i+8+c];
-      for (let j = 0; j < 12; j++) if (!Number.isFinite(data[i+j]) || data[i+j] < 0) invalid++;
+      layers[Math.floor(i / layerStride)].centerY += (data[i + 1] + data[i + 2]) * (Math.floor(i / rowStride) % GRID_SIZE + 0.5) / GRID_SIZE;
+      water += data[i]; mobile += data[i + 1]; pigment += data[i + 1] + data[i + 2];
+      if (data[i] > WET_CELL_THRESHOLD) wet++;
+      for (let c = 0; c < 3; c++) opticalMass[c] += data[i + 4 + c] + data[i + 8 + c];
+      for (let j = 0; j < CELL_FLOATS; j++) if (!Number.isFinite(data[i + j]) || data[i + j] < 0) invalid++;
     }
     for (const layer of layers) layer.centerY = layer.pigment > 0 ? layer.centerY / layer.pigment : 0;
     return { water, pigment, mobile, wet, invalid, opticalMass, layers };

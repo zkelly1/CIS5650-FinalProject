@@ -29,6 +29,14 @@ fn rotatePaper(p: vec3f) -> vec3f {
   return vec3f(tilted.x * cos(view.yaw) + tilted.z * sin(view.yaw), tilted.y,
                -tilted.x * sin(view.yaw) + tilted.z * cos(view.yaw));
 }
+const CAMERA_NEAR = 0.1;
+const CAMERA_FAR = 100.0;
+const CAMERA_FOV_RAD = 0.78539816; // 45 degrees
+const BEER_LAMBERT_SCALE = 2.0;
+const AMBIENT_LIGHT = 0.38;
+const DIFFUSE_LIGHT = 0.62;
+const WET_DARKENING = 0.07;
+
 @vertex
 fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
   // Two triangles per face form a closed cuboid, centered at the origin.
@@ -52,9 +60,9 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
   // Rotate around local X (pitch), then world Y (yaw).
   let rotated = rotatePaper(p);
   let cameraPosition = rotated - vec3f(0, 0, view.distance);
-  let near = 0.1;
-  let far = 100.0;
-  let focalLength = 1.0 / tan(0.785398 / 2.0); // 45-degree field of view.
+  let near = CAMERA_NEAR;
+  let far = CAMERA_FAR;
+  let focalLength = 1.0 / tan(CAMERA_FOV_RAD / 2.0); // 45-degree field of view.
   // Fit the paper in narrow viewports too, without stretching its shape.
   let scale = focalLength * min(view.aspect, 1.0);
 
@@ -89,7 +97,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
                     mix(opticalAt(base+q.y*N+p.x), opticalAt(base+q.y*N+q.x), f.x), f.y);
   // Beer-Lambert: T = exp(-sum(m_i * k_i))
   let paper = textureSample(paperAlbedo, paperSampler, input.uv).rgb;
-  let color = paper * exp(-2.0 * max(optical.rgb, vec3f(0)));
+  let color = paper * exp(-BEER_LAMBERT_SCALE * max(optical.rgb, vec3f(0)));
   // Tangent +X is paper right, +Y is paper up
   let sampled = textureSample(paperNormal, paperSampler, input.uv).xyz * 2.0 - 1.0;
   var localNormal = normalize(mix(vec3f(0, 0, 1), sampled, view.relief));
@@ -103,8 +111,8 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
   }
   let normal = rotatePaper(localNormal);
   let light = normalize(vec3f(-0.45, 0.55, 0.7));
-  let lighting = (0.38 + 0.62 * max(dot(normal, light), 0.0)) / (0.38 + 0.62 * light.z);
-  var shaded = lighting * color * (1.0 - 0.07 * clamp(optical.a, 0.0, 1.0));
+  let lighting = (AMBIENT_LIGHT + DIFFUSE_LIGHT * max(dot(normal, light), 0.0)) / (AMBIENT_LIGHT + DIFFUSE_LIGHT * light.z);
+  var shaded = lighting * color * (1.0 - WET_DARKENING * clamp(optical.a, 0.0, 1.0));
 
 //Tiles setup for debug
   let t = p / TILE;

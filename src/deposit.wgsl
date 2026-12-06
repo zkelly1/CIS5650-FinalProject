@@ -16,12 +16,20 @@ fn wake(xy: vec2u) {
   if (l.y == 0u && t.y > 0u) { atomicStore(&flags[(t.y - 1u) * TILES + t.x], 1u); }
   if (l.y == TILE - 1u && t.y < TILES - 1u) { atomicStore(&flags[(t.y + 1u) * TILES + t.x], 1u); }
 }
+const GAUSS_LEGENDRE_OFFSET = 0.57735027; // 1 / sqrt(3)
+const FEATHER_OUTER_RATIO = 1.5;
+const DRY_CONTACT_OFFSET = 0.15;
+const DRY_CONTACT_HALF_WIDTH = 0.15;
+const PIGMENT_MASS_SCALE = 1.5;
+const DRY_STUCK_RATE = 2.0;
+const DRY_WATER_REDUCTION = 0.9;
+
 // 2-point Gauss-Legendre integral of 1 - smoothstep(r, rOut, sqrt(t^2 + y2)) over [a, b].
 fn featherIntegral(a: f32, b: f32, y2: f32, r: f32, rOut: f32) -> f32 {
   if (b <= a) { return 0.0; }
   let m = 0.5 * (a + b);
   let h = 0.5 * (b - a);
-  let d = 0.57735027 * h;
+  let d = GAUSS_LEGENDRE_OFFSET * h;
   let f0 = 1.0 - smoothstep(r, rOut, sqrt((m - d) * (m - d) + y2));
   let f1 = 1.0 - smoothstep(r, rOut, sqrt((m + d) * (m + d) + y2));
   return h * (f0 + f1);
@@ -29,7 +37,7 @@ fn featherIntegral(a: f32, b: f32, y2: f32, r: f32, rOut: f32) -> f32 {
 // Average of the brush disc footprint swept uniformly along [a, b].
 // Consecutive segments partition the path without double-counting at joints.
 fn sweptDisc(p: vec2f, a: vec2f, b: vec2f, r: f32) -> f32 {
-  let rOut = r * 1.5;
+  let rOut = r * FEATHER_OUTER_RATIO;
   let u = p - a;
   let ab = b - a;
   let len2 = dot(ab, ab);
@@ -51,7 +59,7 @@ fn sweptDisc(p: vec2f, a: vec2f, b: vec2f, r: f32) -> f32 {
 fn deposit(@builtin(global_invocation_id) id: vec3u) {
   //handle parameterized stroke width/radius
   let radius = stroke.params.y;
-  let margin = radius * 1.5 + 1.0;
+  let margin = radius * FEATHER_OUTER_RATIO + 1.0;
   let origin = vec2u(max(vec2f(0), floor(min(stroke.ends.xy, stroke.ends.zw) - vec2f(margin))));
   let xy = origin + id.xy;
   if (any(xy >= vec2u(N))) { return; }
@@ -62,14 +70,14 @@ fn deposit(@builtin(global_invocation_id) id: vec3u) {
   let dryness = stroke.absorption.w;
   let front = fiber[xy.y * N + xy.x];
   let height = select(1.0 - front, front, stroke.params.w < 0.5);
-  let level = dryness - 0.15;
-  let contact = smoothstep(level - 0.15, level + 0.15, height);
+  let level = dryness - DRY_CONTACT_OFFSET;
+  let contact = smoothstep(level - DRY_CONTACT_HALF_WIDTH, level + DRY_CONTACT_HALF_WIDTH, height);
   // Swept-disc time average already normalizes by segment length: equal time deposits equal mass.
   let amount = footprint * contact * stroke.params.x;
   let i = u32(stroke.params.w) * N * N + xy.y * N + xy.x;
-  let mass = amount * 1.5;
-  let stuck = mass * min(1.0, dryness * 2.0);
-  let water = amount * stroke.params.z * (1.0 - 0.9 * dryness);
+  let mass = amount * PIGMENT_MASS_SCALE;
+  let stuck = mass * min(1.0, dryness * DRY_STUCK_RATE);
+  let water = amount * stroke.params.z * (1.0 - DRY_WATER_REDUCTION * dryness);
   if (amount > 0.0) { wake(xy); }
   cells[i].state += vec4f(water, mass - stuck, stuck, 0);
   cells[i].mobile += vec4f(stroke.absorption.rgb * (mass - stuck), 0);
