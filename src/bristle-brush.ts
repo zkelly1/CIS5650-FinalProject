@@ -29,8 +29,6 @@ const SUBSTEP = 3;
 const MAX_SUBSTEPS = 64;
 const FALLOFF = 1.25;
 
-// `ink` = [water per unit ink, depth layer, absorption r, g, b, dryness], captured when the stroke is
-// drawn (like the round brush), so changing sliders or colour later doesn't recolour pending ink.
 interface Op { data: Float32Array<ArrayBuffer>; box: [number, number, number, number]; draw: boolean; ink: number[] }
 
 export class BristleBrush {
@@ -52,7 +50,6 @@ export class BristleBrush {
   private resolve!: GPUComputePipeline;
   private readonly bristles: GPUBuffer;
   private readonly accum: GPUBuffer;
-  // One uniform per resolve in a frame: queue writes all land before the submit.
   private resolveUniforms: GPUBuffer[] = [];
 
   constructor(readonly device: GPUDevice, private readonly sim: InkSimulation) {

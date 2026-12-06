@@ -1,4 +1,4 @@
-// 48 bytes per cell; optical quantities are extensive (pigment-mass weighted).
+// Cell object 48 bytes representing state of a paper cell
 struct Cell { state: vec4f, mobile: vec4f, settled: vec4f }
 // TypeScript uploads eight floats (32 bytes) before each draw.
 struct View {
@@ -7,14 +7,13 @@ struct View {
   pitch: f32,
   distance: f32,
   halfDepth: f32,
-  relief: f32,  // normal-map lighting strength, 0 = flat paper
-  showTiles: f32, // debug overlay (?tiles): tint tiles flagged for the next simulate step
+  relief: f32,  // 0 = flat paper
+  showTiles: f32,
   pad2: f32,
 }
 @group(0) @binding(0) var<uniform> view: View;
 
 @group(0) @binding(1) var<storage, read> cells: array<Cell>;
-// Albedo uses an sRGB texture format, so sampling/filtering returns linear light.
 @group(0) @binding(2) var paperSampler: sampler;
 @group(0) @binding(3) var paperAlbedo: texture_2d<f32>;
 @group(0) @binding(4) var paperNormal: texture_2d<f32>;
@@ -52,8 +51,6 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
 
   // Rotate around local X (pitch), then world Y (yaw).
   let rotated = rotatePaper(p);
-
-  // A camera at (0, 0, 4) looks toward the origin along negative Z.
   let cameraPosition = rotated - vec3f(0, 0, view.distance);
   let near = 0.1;
   let far = 100.0;
@@ -61,9 +58,7 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
   // Fit the paper in narrow viewports too, without stretching its shape.
   let scale = focalLength * min(view.aspect, 1.0);
 
-  // Perspective projection into homogeneous clip coordinates.
-  // The GPU divides XYZ by W, so points farther away appear smaller.
-  // WebGPU's visible depth range after that division is 0..1.
+  // Perspective projection
   var output: VertexOutput;
   output.uv = vec2f((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
   output.depth = clamp((view.halfDepth-p.z)/(2.0*view.halfDepth), 0.0, 1.0);
@@ -77,7 +72,6 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
   return output;
 }
 
-// sRGB transfer functions: W3C CSS Color 4, color conversion sample code.
 fn toSRGB(c: vec3f) -> vec3f {
   return select(1.055 * pow(c, vec3f(1.0/2.4)) - 0.055, 12.92*c, c <= vec3f(0.0031308));
 }
@@ -93,14 +87,10 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
   let base = u32(round(input.depth * f32(LAYERS-1u))) * N * N;
   let optical = mix(mix(opticalAt(base+p.y*N+p.x), opticalAt(base+p.y*N+q.x), f.x),
                     mix(opticalAt(base+q.y*N+p.x), opticalAt(base+q.y*N+q.x), f.x), f.y);
-  // Beer-Lambert: T = exp(-sum(m_i * k_i)). A 3-channel transparent-ink approximation.
-  // k is calibrated so 0.5 units of pigment reproduce the selected color on white.
-  // The ink filters the paper's own colour, so its texture shows through.
+  // Beer-Lambert: T = exp(-sum(m_i * k_i))
   let paper = textureSample(paperAlbedo, paperSampler, input.uv).rgb;
   let color = paper * exp(-2.0 * max(optical.rgb, vec3f(0)));
-  // Tangent +X is paper right, +Y is paper up (image rows run down).
-  // The reverse side's outward normal is -n: its peaks are the front's valleys,
-  // matching the inverted contact height in both deposition shaders.
+  // Tangent +X is paper right, +Y is paper up
   let sampled = textureSample(paperNormal, paperSampler, input.uv).xyz * 2.0 - 1.0;
   var localNormal = normalize(mix(vec3f(0, 0, 1), sampled, view.relief));
   switch input.face {
@@ -112,12 +102,11 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
     default: {}
   }
   let normal = rotatePaper(localNormal);
-  // A fixed scene light plus ambient fill keeps the reverse and grazing views
-  // readable. Normalize so a flat, front-facing sheet retains its base color.
   let light = normalize(vec3f(-0.45, 0.55, 0.7));
   let lighting = (0.38 + 0.62 * max(dot(normal, light), 0.0)) / (0.38 + 0.62 * light.z);
   var shaded = lighting * color * (1.0 - 0.07 * clamp(optical.a, 0.0, 1.0));
-  // Tiles are columns through every layer, so both faces show the same flags.
+
+//Tiles setup for debug
   let t = p / TILE;
   if (view.showTiles > 0.5 && input.face < 2u && tileFlags[t.y * TILES + t.x] != 0u) {
     let edge = any(p % TILE == vec2u(0u));

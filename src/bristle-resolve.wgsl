@@ -1,7 +1,5 @@
 // Step 3 (Bristle sim) - once per frame, move the accumulated ink into the
-// ink cells over the frame's bounding box, then zero out the accumulator.
-// Cell layout matches simulate.wgsl / deposit.wgsl (48 bytes, pigment-mass
-// weighted optical absorption).
+// ink cells over the frame's bounding box, then zero out the accumulator
 struct Cell { state: vec4f, mobile: vec4f, settled: vec4f }
 // layer = destination depth layer (0 = front face, LAYERS-1 = back face);
 // absorption = ink colour; dryness = brush dryness, as in deposit.wgsl.

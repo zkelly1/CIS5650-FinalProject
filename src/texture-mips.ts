@@ -1,6 +1,5 @@
 // Downsample in the texture's sampling space: linear light for sRGB albedo,
-// linear vector components for normals. Normal vectors are renormalized only
-// after sampling in the paper shader, preserving filtering across mip levels.
+// linear vector components for normals
 const pipelines = new WeakMap<GPUDevice, Map<GPUTextureFormat, GPURenderPipeline>>();
 const code = `
 @group(0) @binding(0) var source: texture_2d<f32>;

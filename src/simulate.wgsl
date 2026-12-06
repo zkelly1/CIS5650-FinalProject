@@ -7,11 +7,7 @@ struct Params { diffusion: f32, absorption: f32, settling: f32, roughness: f32, 
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var<storage, read> fiber: array<f32>;
 
-// Drips: the sheet hangs vertically, so "down" is +y in paper space on both faces.
-// Only surface water above the paper's capacity runs, and a path that is already running
-// keeps running at a lower threshold (cf. Kaneda et al. 1993, static/dynamic critical weight).
-// The smoothed paper height tilts the flow (cf. Curtis et al. 1997, slope term), so runs meander.
-// state.w remembers recent runoff through a cell (0..1); it stays 0 while drips are off.
+// Drips: the sheet hangs vertically, so "down" is +y in paper space on both faces
 @group(0) @binding(4) var<storage, read> relief: array<f32>;
 const DRIP_SLOPE = 12.0;    // how strongly local paper height steers running water
 const DRIP_DOWN_MAX = 1.5;   // per-edge weight limits; ink-simulation.ts budgets
@@ -24,13 +20,13 @@ fn surfaceHeight(xy: vec2u, z: u32) -> f32 {
   let r = relief[xy.y * N + xy.x];
   return select(1.0 - r, r, z == 0u);
 }
+
 // Surface water a cell holds before it runs: valleys hold less, running paths hold less.
 fn holdCapacity(c: Cell, h: f32) -> f32 {
   return params.capacity * (0.5 + h) * (1.0 - DRIP_HOLD * clamp(c.state.w, 0.0, 1.0));
 }
-// One-sided runoff from a donor cell toward one neighbor. It depends only on the donor's
-// state and the edge, so both cells compute the same transfer and water is conserved.
-// Deeper excess runs faster (a thicker film), which gathers water into separate runs.
+
+// One-sided runoff from a donor cell toward one neighbor
 fn runoff(donor: Cell, hDonor: f32, hReceiver: f32, downhill: bool) -> f32 {
   let excess = max(0.0, donor.state.x - holdCapacity(donor, hDonor));
   let depth = min(1.0, excess / max(params.capacity, 0.001));
@@ -41,9 +37,11 @@ fn runoff(donor: Cell, hDonor: f32, hReceiver: f32, downhill: bool) -> f32 {
 }
 @group(0) @binding(5) var<storage, read> tiles: array<u32>;
 @group(0) @binding(6) var<storage, read_write> flags: array<atomic<u32>>;
-// Bit 0: this tile is wet; bits 1-4: wet cells on its left/right/top/bottom edge.
+
+//1 if this tile is wet
 var<workgroup> mask: atomic<u32>;
 fn isWet(c: Cell) -> bool { return c.state.x > 0.0 || c.state.y > 0.0; }
+
 // One workgroup per (active tile, layer). Tiles are TILE x TILE, matching the workgroup size.
 @compute @workgroup_size(8, 8)
 fn simulate(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
@@ -89,9 +87,8 @@ fn simulate(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid
       optical -= leaving * a.mobile.rgb / max(a.state.x, 0.000001) - arriving * b.mobile.rgb / max(b.state.x, 0.000001);
     }
   }
-  // Stable substeps of 1/60 s. Effective drying removes water, never pigment.
-  // Seepage itself conserves water: it is the vertical neighbor flux above.
-  // modulate absorption based on fiber density, denser fibers absorb less
+  
+  //calculate absorption
   let absorb = params.absorption * (1.0 + params.roughness * (2.0 * fa - 1.0));
   water = max(0.0, water * exp(-absorb * params.scale / 60.0) - 0.000002 * params.scale);
   pigment = max(0.0, pigment);
@@ -102,13 +99,14 @@ fn simulate(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid
   var out: Cell;
   var running = 0.0;
   if (params.gravity > 0.0 && water >= 0.00001) {
-    // A cell that receives a tenth of the threshold per substep counts as fully running.
+    // cell that receives a tenth of the threshold per substep counts as fully running.
     running = clamp(a.state.w * exp(-DRIP_MEMORY * params.scale / 60.0) + arrived / max(0.1 * params.capacity, 0.0001), 0.0, 1.0);
   }
   out.state = vec4f(select(water, 0.0, water < 0.00001), pigment - fixedMass, a.state.z + fixedMass, running);
   out.mobile = vec4f(optical - fixedOptical, 0);
   out.settled = vec4f(a.settled.rgb + fixedOptical, 0);
   next[i] = out;
+  
   // Stay active while wet in input or output: the last step writes the dry state into
   // both ping-pong buffers, so skipped tiles hold identical, unchanging state.
   if (isWet(a) || isWet(out)) {

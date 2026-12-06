@@ -1,4 +1,3 @@
-// 48 bytes per cell; optical quantities are extensive (pigment-mass weighted).
 struct Cell { state: vec4f, mobile: vec4f, settled: vec4f }
 // params.x = time scale, params.y = brush core radius (px), params.z = water load, params.w = destination depth layer.
 struct Segment { ends: vec4f, params: vec4f, absorption: vec4f }
