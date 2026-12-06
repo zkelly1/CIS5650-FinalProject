@@ -92,10 +92,10 @@ function getNvidiaSmi() {
 }
 
 function launchArgs() {
-  const base = ['--enable-unsafe-webgpu', '--disable-background-timer-throttling'];
+  const base = ['--enable-unsafe-webgpu', '--disable-background-timer-throttling', '--ignore-gpu-blocklist'];
   if (process.platform === 'linux') {
-    base.push('--use-angle=vulkan', '--enable-features=Vulkan');
-    if (NSYS_FLAGS) base.push('--no-sandbox', '--disable-gpu-sandbox');
+    base.push('--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-gpu-sandbox');
+    if (NSYS_FLAGS) base.push('--no-sandbox');
   }
   return base;
 }
@@ -117,7 +117,7 @@ async function openContext(browser, { grid = 512, dense = false }) {
   const statusErr = await page.locator('#status').getAttribute('data-error');
   if (statusErr) {
     const msg = await page.locator('#status').textContent();
-    throw new Error(`App reported WebGPU error (${url.href}): ${msg}`);
+    throw new Error(`App reported WebGPU error (${url.href}): ${msg}${errors.length ? ' | ' + errors.join('; ') : ''}`);
   }
   await page.evaluate(() => inkTest.pause());
   const hw = await page.evaluate(() => ({
@@ -442,7 +442,7 @@ async function runNsysTarget(browser, dense) {
 }
 
 const browser = await chromium.launch({
-  channel: process.platform === 'linux' ? undefined : 'chrome',
+  channel: process.platform === 'linux' ? 'chromium' : 'chrome',
   executablePath: process.env.CHROME_PATH || undefined,
   headless: true,
   args: launchArgs(),
