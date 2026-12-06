@@ -2,7 +2,7 @@
 
 **University of Pennsylvania, CIS 5650 · GPU Programming and Architecture · Final Project**
 
-[Zachary Kelly](https://github.com/zkelly1) · [Shan Shan Wu](https://github.com/popi-x) · [Darrel Dsouza](https://github.com/darreld081)
+[Zachary Kelly](https://github.com/zkelly1) · [Shanshan Wu](https://github.com/popi-x) · [Darrel Dsouza](https://github.com/darreld081)
 
 ![A landscape painted in the application, from the first wash to a rotating view of the finished sheet](media/landscape-drawing.gif)
 
