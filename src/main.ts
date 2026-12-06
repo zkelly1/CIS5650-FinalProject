@@ -213,7 +213,7 @@ async function main(): Promise<void> {
     canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     const rotate = event.button === 2 || event.shiftKey;
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, rotate, time: event.timeStamp };
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, rotate, time: performance.now() };
     canvas.style.cursor = rotate ? 'grabbing' : 'crosshair';
     if (!rotate) {
       drag.previous = hit(event);
@@ -236,17 +236,27 @@ async function main(): Promise<void> {
       pitch += (event.clientY - drag.y) * 0.008;
     } else {
       // Browsers may combine several hardware samples into one pointer event.
-      // Preserve sample timing and curved stroke segments for GPU deposition.
+      // Keep every sample so curved strokes stay curved on the GPU.
       const samples = event.getCoalescedEvents?.() ?? [];
-
-      for (const sample of samples.length ? samples : [event]) {
-        const point = hit(sample);
+      const points = (samples.length ? samples : [event]).map(hit);
+      // Event timestamps can be coarse (on Windows they often repeat across frames and
+      // within coalesced samples), which leaves dots or dashes of ink. Time the event
+      // with the high-resolution clock, then split that time along the path by distance.
+      const now = performance.now();
+      const seconds = Math.min(.1, Math.max(0, (now - drag.time) / 1000));
+      drag.time = now;
+      const lengths = points.map((point, i) => {
+        const previous = i ? points[i - 1] : drag!.previous;
+        return point && previous && point.layer === previous.layer ? Math.hypot(point.x - previous.x, point.y - previous.y) : 0;
+      });
+      const total = lengths.reduce((sum, length) => sum + length, 0);
+      for (let i = 0; i < points.length; i++) {
+        const point = points[i];
         if (point) {
           if (!drag.drawing) { history?.begin(); drag.drawing = true; }
           if (!drag.previous) { history?.input({ kind: 'begin' }); bristles.beginStroke(); }
-          drawPoint(point, drag.previous, (sample.timeStamp - drag.time) / 1000);
-          drag.time = sample.timeStamp;
-
+          // Without motion (e.g. a jittery stationary pen) the time is shared equally.
+          drawPoint(point, drag.previous, total > 0 ? seconds * lengths[i] / total : seconds / points.length);
         }
         // Leaving the sheet breaks the stroke, avoiding a bridge on reentry.
         drag.previous = point;
