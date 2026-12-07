@@ -4,7 +4,7 @@
 
 *Authors: [Zachary Kelly](https://github.com/zkelly1), [Shanshan Wu](https://github.com/popi-x), and [Darrel Dsouza](https://github.com/darreld081)*
 
-![Brush strokes build a mountain lake and the project title. The sheet turns, and thank-you messages in English, Chinese running script, and Russian cursive are drawn above the clone command.](media/gifs/github-welcome.gif)
+![Brush strokes build a mountain lake and the project title. The sheet turns, and thank-you messages in English, Chinese running script, and Russian cursive are drawn above the clone command.](media/gifs/github-welcome.webp)
 
 [Overview](#overview) · [Repository overview](#repository-overview) · [Features](#features) · [Performance](#performance-evaluation) · [Usage](#usage)
 
@@ -27,7 +27,7 @@ The editor and simulation both run in the browser. We used TypeScript for the ca
 | [Drawing history and playback](src/session-history.ts) | Undo, replay and session import/export |
 | [Performance](performance/) | Benchmark settings, measurements and raw captures |
 | [Media](media/) | Still images, animated demos and the welcome drawing’s replay file |
-| [Project materials](admin/) | Original pitch and milestone presentations |
+| [Project materials](admin/) | Original pitch, milestone presentations, and the [final presentation (.pptx)](admin/Final_Presentation.pptx) |
 
 ## Features
 
@@ -39,7 +39,7 @@ A moving brush leaves a continuous stroke of water and pigment. Water carries lo
 
 **Diffusion** controls how quickly water spreads, **Drying** controls how quickly the paper loses water, and **Settling** controls how quickly pigment binds to the fibers. With faster settling, more color stays along the original brush path.
 
-![A continuous ink stroke spreading and drying in the editor](media/gifs/ink-stroke.gif)
+![A continuous ink stroke spreading and drying in the editor](media/gifs/ink-stroke.webp)
 
 #### Color mixing and layering
 
@@ -47,7 +47,7 @@ We store absorption in three color channels and move it with the wet pigment. Wh
 
 Once pigment settles, it stays in the fibers. A second pass with the same ink builds up pigment and darkens the stroke. A different ink laid over the first absorbs a different balance of light, changing the hue while the underlying stroke still shows through.
 
-![Cyan, magenta and yellow washes overlap on the sheet](media/gifs/color-mixing-demo.gif)
+![Cyan, magenta and yellow washes overlap on the sheet](media/gifs/color-mixing-demo.webp)
 
 #### Surface drips
 
@@ -55,7 +55,7 @@ A wet stroke can bleed outward through the fibers or run down the surface of the
 
 **Water load** controls how much water the brush adds with each pass. Going back over a wet mark can build up enough water to start a drip. **Gravity / Drips** controls how quickly that pooled water runs down the sheet.
 
-![Wet ink pooling and running down the surface of the paper](media/gifs/surface-drips.gif)
+![Wet ink pooling and running down the surface of the paper](media/gifs/surface-drips.webp)
 
 ### Brushes
 
@@ -71,13 +71,13 @@ A brush preset sets the width of a stroke, how much water it deposits, and how q
 | Dry Ink | 4 | Broken marks that pick up the paper texture |
 | Flowing Ink | 10 | Wet edges, feathering and surface drips |
 
-![A landscape painted in stages with different brush presets](media/gifs/landscape-drawing.gif)
+![A landscape painted in stages with different brush presets](media/gifs/landscape-drawing.webp)
 
 #### Bristle contact and ink depletion
 
 The round brush lays down a continuous mark. With the bristle tip enabled, each hair carries its own ink. Increasing pressure spreads the hairs apart, while increasing depletion makes a long stroke break into finer lines as the hairs run dry. Lifting the brush refills the tip for the next stroke. [Bristle count comparison](media/images/bristle-counts.png) · [Ink depletion comparison](media/images/bristle-depletion.png)
 
-![Bristle strokes breaking up as the brush moves across textured paper](media/gifs/bristle-paper-demo.gif)
+![Bristle strokes breaking up as the brush moves across textured paper](media/gifs/bristle-paper-demo.webp)
 
 ### Paper
 
@@ -85,7 +85,7 @@ The round brush lays down a continuous mark. With the bristle tip enabled, each 
 
 Paper texture affects both where the brush makes contact and where wet ink travels. A dry brush catches raised fibers and leaves gaps in the valleys. With a wetter brush, local differences in spreading and absorption give the edge of a stroke an uneven outline. The same brush settings produce different marks on plain paper, crumpled paper, origami, and cardboard.
 
-![Close-up of the edge of a stroke on rough paper](media/gifs/ink-line-with-paper-rougness-closeup.gif)
+![Close-up of the edge of a stroke on rough paper](media/gifs/ink-line-with-paper-rougness-closeup.webp)
 
 Each textured paper has three maps. The diffuse map supplies its base color, the normal map catches the light as you rotate it, and the displacement map tells the brush where the surface is raised. We scale displacement values between the 2nd and 98th brightness percentiles to the full fiber range so a low-contrast scan can still produce distinct marks.
 
@@ -95,7 +95,7 @@ Water can carry pigment through the thickness of the sheet as well as along its 
 
 After four seconds, **10.38%** of the pigment from the same wave pattern had reached the back layer of a 0.06 mm sheet, compared with **4.24%** at 0.15 mm and **less than 0.01%** at 0.60 mm.
 
-![Identical strokes on three paper thicknesses, followed by a rotation to inspect the reverse face](media/gifs/paper-seepage-demo.gif)
+![Identical strokes on three paper thicknesses, followed by a rotation to inspect the reverse face](media/gifs/paper-seepage-demo.webp)
 
 | 0.06 mm · 10.38% on the back | 0.15 mm · 4.24% | 0.60 mm · <0.01% |
 | --- | --- | --- |
@@ -109,13 +109,13 @@ Each face shows the pigment in its outermost layer. Turning the sheet over revea
 | --- | --- |
 | ![Landscape painted on the front of the sheet](media/images/landscape-final.png) | ![Ink visible on the reverse of the landscape](media/images/landscape-reverse.png) |
 
-[Watch the two-sided drawing replay](media/gifs/github-welcome.gif)
+[Watch the two-sided drawing replay](media/gifs/github-welcome.webp)
 
 ### Undo, redo, and replay
 
 The editor records brush input, changes to the brush and paper, and the simulation steps between edits. **Undo** moves back to the start of the last action. **Redo** reapplies the recorded action and its timing. If a wet stroke had already spread before you drew the next one, undoing that second stroke brings back the first one at the same stage of drying.
 
-![Undo removes the amber stroke, redo restores it, and drawing green after undo creates a new branch.](media/gifs/branching-history.gif)
+![Undo removes the amber stroke, redo restores it, and drawing green after undo creates a new branch.](media/gifs/branching-history.webp)
 
 The white ring marks the current state. At **S3** the paper holds cyan, magenta, and amber strokes. Undo returns to **S2**, and redo restores the amber stroke. If you draw green at **S2**, the new **S3′** replaces the amber stroke in the recorded future.
 
@@ -125,7 +125,7 @@ Drag the timeline to inspect any point in the drawing, or press **Play** to watc
 
 **Export session** saves the initial settings, recorded inputs, simulation steps, and current timeline position in a compressed `.ink.gz` file. **Import session** restores that drawing at the saved position, so you can keep painting or replay it from the beginning.
 
-![Exporting a session, clearing the sheet, and importing the drawing again](media/gifs/session-save.gif)
+![Exporting a session, clearing the sheet, and importing the drawing again](media/gifs/session-save.webp)
 
 ## Performance evaluation
 
@@ -135,7 +135,7 @@ A small brush outline leaves most of the sheet dry. We divide the sheet into 8 �
 
 Add `?tiles` to the editor URL and draw a short stroke. Orange marks the tiles scheduled for the next update. When a tile dries, the overlay disappears and the settled ink stays on the page.
 
-![The orange overlay follows wet ink and disappears as the sheet dries](media/gifs/wet-tiles-demo.gif)
+![The orange overlay follows wet ink and disappears as the sheet dries](media/gifs/wet-tiles-demo.webp)
 
 *Orange tiles contain moving ink or border a wet edge. The dark stroke remains visible after its tiles go idle.* [Annotated GPU pass diagram](media/images/tile-flowchart.png)
 
