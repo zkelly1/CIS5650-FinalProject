@@ -1,14 +1,14 @@
-import { shaderSource, GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES } from './gpu-grid';
-import { initColorPicker } from './color-picker';
+import { shaderSource, GRID_SIZE, DEPTH_LAYERS, STATE_BUFFER_BYTES } from './simulation/gpu-grid';
+import { initColorPicker } from './ui/color-picker';
 import { SessionHistory, type Settings, type Input } from './session-history';
-import { BRUSH_PRESETS, initBrushPresets } from './brush-presets';
+import { BRUSH_PRESETS, initBrushPresets } from './brushes/brush-presets';
 import './style.css';
-import { DEFAULT_PARAMS, InkSimulation, type InkParams } from './ink-simulation';
-import { paperPoint, type Point } from './paper-view';
-import shaderCode from './paper.wgsl?raw';
-import { DEFAULT_PAPER, PAPER_NAMES, loadPaper, type Paper } from './papers';
-import { BristleBrush } from './bristle-brush'; // BRISTLE:
-import { installBristleUI } from './bristle-ui'; // BRISTLE:
+import { DEFAULT_PARAMS, InkSimulation, type InkParams } from './simulation/ink-simulation';
+import { paperPoint, type Point } from './paper/paper-view';
+import shaderCode from './paper/paper.wgsl?raw';
+import { DEFAULT_PAPER, PAPER_NAMES, loadPaper, type Paper } from './paper/papers';
+import { BristleBrush } from './brushes/bristle-brush'; // BRISTLE:
+import { installBristleUI } from './ui/bristle-ui'; // BRISTLE:
 
 const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
 const status = document.querySelector<HTMLElement>('#status')!;

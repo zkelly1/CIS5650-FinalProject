@@ -1,5 +1,5 @@
-import type { InkParams } from './ink-simulation';
-import type { BristleParams } from './bristle-brush';
+import type { InkParams } from './simulation/ink-simulation';
+import type { BristleParams } from './brushes/bristle-brush';
 
 export interface Settings {
   ink: InkParams;
