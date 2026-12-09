@@ -18,6 +18,16 @@ interface Session {
   format: 'webgpu-calligraphy'; version: 1; grid: number;
   initial: Settings; frames: Frame[]; actions: number[]; cursor: number;
 }
+type SaveSessionPicker = (options: {
+  suggestedName: string;
+  types: { description: string; accept: Record<string, string[]> }[];
+}) => Promise<{
+  createWritable(): Promise<{
+    write(data: Blob): Promise<void>;
+    close(): Promise<void>;
+    abort(): Promise<void>;
+  }>;
+}>;
 interface Host {
   settings(): Settings;
   reset(settings: Settings): Promise<void>;
@@ -234,6 +244,31 @@ export class SessionHistory {
     };
     el<HTMLSelectElement>('session-speed').onchange = event => { this.speed = Number((event.target as HTMLSelectElement).value); };
     save.onclick = () => run(async () => {
+      const picker = (window as Window & { showSaveFilePicker?: SaveSessionPicker }).showSaveFilePicker;
+      if (picker) {
+        // Open the picker during the click's user activation, before compression.
+        let handle;
+        try {
+          handle = await picker.call(window, {
+            suggestedName: 'calligraphy.ink.gz',
+            types: [{ description: 'Calligraphy session', accept: { 'application/gzip': ['.gz'] } }],
+          });
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          throw error;
+        }
+        const blob = await this.exportBlob();
+        const writable = await handle.createWritable();
+        try {
+          await writable.write(blob);
+          await writable.close();
+        } catch (error) {
+          await writable.abort().catch(() => {});
+          throw error;
+        }
+        return;
+      }
+      // Browsers without the native save picker retain the download flow.
       const blob = await this.exportBlob(), url = URL.createObjectURL(blob);
       const link = document.createElement('a'); link.href = url; link.download = 'calligraphy.ink.gz'; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
