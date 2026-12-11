@@ -1,14 +1,12 @@
 # CIS5650 Final Project WebGPU Calligraphy
 
-[Launch WebGPU Calligraphy](https://zkelly1.github.io/CIS5650-FinalProject/) in a browser with WebGPU support.
-
 **University of Pennsylvania, CIS 5650 GPU Programming and Architecture · Final Project**
 
 *Authors: [Zachary Kelly](https://github.com/zkelly1), [Shanshan Wu](https://github.com/popi-x), and [Darrel Dsouza](https://github.com/darreld081)*
 
 ![Brush strokes build a mountain lake and the project title. The sheet turns, and thank-you messages in English, Chinese running script, and Russian cursive are drawn above the clone command.](media/gifs/github-welcome.webp)
 
-[Overview](#overview) · [Repository overview](#repository-overview) · [Features](#features) · [Performance](#performance-evaluation) · [Usage](#usage)
+[Launch WebGPU Calligraphy](https://zkelly1.github.io/CIS5650-FinalProject/) · [Overview](#overview) · [Repository overview](#repository-overview) · [Features](#features) · [Performance](#performance-evaluation) · [Usage](#usage)
 
 ## Overview
 
